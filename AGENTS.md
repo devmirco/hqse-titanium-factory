@@ -1,0 +1,1 @@
+Use README.md. Only synthetic configuration and public source in GitHub. All Cloudflare deployments require green candidate CI, exact reviewed commit, authorized connector, D1 mutation mutex and private parent hash check. Keep actual configuration private. No real enrollment, payments, marketing or unapproved data processing. Preserve Cron handlers and existing infrastructure.

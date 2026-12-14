@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {Script} from 'node:vm';
+import {createHash} from 'node:crypto';
+const origin='https://hqse-freedom-300-recruit.crabbyeco.workers.dev';
+let cookie='';
+async function get(path){let r=await fetch(origin+path,{cache:'no-store',signal:AbortSignal.timeout(15000),headers:cookie?{Cookie:cookie}:{}});assert.equal(r.status,200,path);return r;}
+async function post(path,data,expected=200,sendOrigin=true){let r=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(sendOrigin?{Origin:origin}:{}),...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});assert.equal(r.status,expected,path);return r;}
+let health=await (await get('/health')).json();assert.equal(health.environment,'staging');assert.equal(health.enrollmentEnabled,false);assert.equal(health.capacity,30);
+let factory=await (await get('/factory-health')).json();assert.equal(factory.commercialEnrollmentEnabled,false);assert.equal(factory.tasks.reduce((s,x)=>s+x.n,0),130);
+await get('/');await get('/laboratorio');assert.equal((await (await get('/manifest.json')).json()).display,'standalone');
+const app=await (await get('/app.js')).text();new Script(app);new Script(await (await get('/lab.js')).text());new Script(await (await get('/sw.js')).text());
+const questions=JSON.parse(app.match(/^\s*const Q=(\[.*?\]);/s)[1]);assert.equal(questions.length,10);
+await post('/api/start',{},403,false);
+try{
+  const start=await post('/api/start',{});cookie=start.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^hqse=[a-f0-9-]{36}$/);
+  for(const [key,,opts] of questions){const a=await (await post('/api/answer',{key,value:opts[0]})).json();assert.equal(a.answers[key],opts[0]);}
+  const resume=await (await post('/api/start',{})).json();assert.equal(Object.keys(resume.answers).length,10);
+  const profile=await (await get('/api/profile')).json();assert.ok(profile);
+  await post('/api/complete',{},409);
+  for(const n of [1,24]){const d=await (await post('/api/lab/draft',{n})).json();assert.equal(d.sha,createHash('sha256').update(d.text).digest('hex'));const a=await (await post('/api/lab/accept',{sha:d.sha,ack:true,specific:true})).json();assert.equal(a.test,true);assert.equal(a.identityVerified,false);}
+  console.log('Live synthetic funnel, persistence and contract lab checked');
+}finally{if(cookie)await post('/api/delete',{});}
+console.log('Live staging smoke verified; commercial gate remains closed.');
