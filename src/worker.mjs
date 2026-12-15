@@ -682,4 +682,66 @@ async function packetReleaseFetch(r,e,ctx){
  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.21.0-turbo",installmentCalendar:{enabled:true,dueDay:5,max:24,testOnly:true},availabilityEndpoint:true});
  return res;
 }
-export default {fetch:packetReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+async function conversionRead(db,id){
+ const row=await db.prepare("SELECT a.status AS application_status,h.reference,h.expires_at,CASE WHEN h.state='held' AND h.expires_at<=unixepoch() THEN 'expired' ELSE h.state END AS hold_state,COALESCE((SELECT json_group_array(json_object('kind',kind,'status',status)) FROM (SELECT kind,status FROM hqse_lab_message_intents WHERE session_id=s.id ORDER BY kind)),'[]') AS messages FROM sessions s LEFT JOIN hqse_lab_applications a ON a.session_id=s.id LEFT JOIN hqse_lab_reservations h ON h.session_id=s.id WHERE s.id=? AND s.test=1 AND s.updated>=datetime('now','-7 days')").bind(id).first();
+ if(!row)return null;
+ return {test:true,realReservation:false,commercialEnrollmentEnabled:false,deliveryEnabled:false,labCapacity:30,applicationStatus:row.application_status||null,reservation:row.reference?{reference:row.reference,state:row.hold_state,expiresAt:new Date(row.expires_at*1000).toISOString()}:null,communications:JSON.parse(row.messages)};
+}
+async function conversionReservationApi(r,e){
+ const u=new URL(r.url),db=e.DB,action=u.pathname.split("/").pop();
+ if(!["status","hold","release"].includes(action))return json({error:"Percorso non disponibile"},404);
+ if(r.method!==(action==="status"?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(u.search)return json({error:"Parametri non consentiti"},400);
+ if(action!=="status"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ try{
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ const read=()=>conversionRead(db,s.id);
+ if(action==="status"){const v=await read();return v?json(v):json({error:"Sessione scaduta"},401)}
+ if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json({error:"JSON richiesto"},415);
+ const bytes=await labPaymentRead(r,128);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+ let b;try{b=JSON.parse(new TextDecoder().decode(bytes))}catch{return json({error:"Dati non validi"},400)}
+ if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==1||b.ack!==true)return json({error:"Conferma esplicita di prova richiesta"},400);
+ const before=await read();if(!before)return json({error:"Sessione scaduta"},401);
+ if(action==="release"){
+ if(!before.reservation)return json({error:"Nessuna prenotazione di prova"},404);
+ await db.prepare("UPDATE hqse_lab_reservations SET state='released',released_at=unixepoch() WHERE session_id=? AND state='held' AND expires_at>unixepoch()").bind(s.id).run();
+ const v=await read();return v?json(v):json({error:"Sessione scaduta"},401);
+ }
+ if(before.applicationStatus!=="submitted_test"||!completeQ(JSON.parse(s.answers)))return json({error:"Completa l'orientamento e la richiesta di prova"},409);
+ if(before.reservation)return before.reservation.state==="held"?json(before):json({error:"Simulazione conclusa. Non riapribile.",...before},409);
+ const ref="HQSE-HOLD-"+(await hashHex(new TextEncoder().encode("lab-hold:"+s.id))).slice(0,24).toUpperCase();
+ try{await db.prepare("INSERT INTO hqse_lab_reservations(session_id,reference,created_at,expires_at) SELECT a.session_id,?,unixepoch(),unixepoch()+900 FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=? AND a.status='submitted_test' AND s.test=1 AND s.updated>=datetime('now','-7 days') AND s.answers=? AND (SELECT COUNT(*) FROM hqse_lab_reservations WHERE state='held' AND expires_at>unixepoch())<30 ON CONFLICT(session_id) DO NOTHING").bind(ref,s.id,s.answers).run()}catch(err){
+ const v=await read();if(v?.reservation?.state==="held"&&v.reservation.reference===ref)return json(v);
+ const n=await db.prepare("SELECT COUNT(*) n FROM hqse_lab_reservations WHERE state='held' AND expires_at>unixepoch()").first();
+ if(n?.n>=30)return json({error:"Capienza del laboratorio raggiunta. Nessun posto reale coinvolto."},409);
+ return json({error:"Operazione di prova non confermata"},503);
+ }
+ const v=await read();if(v?.reservation?.state==="held"&&v.reservation.reference===ref)return json(v);
+ return json({error:"Capienza di prova raggiunta o richiesta non più attiva.",...v},409);
+ }catch{return json({error:"Laboratorio non disponibile"},503)}
+}
+function conversionReservationPage(){
+ return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Prenotazione di prova</title><style>*{box-sizing:border-box}body{margin:0;color:#14243a;background:#f8f9fd;font:17px/1.6 system-ui,sans-serif}main{max-width:760px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section{background:white;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:12px 0}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}button{background:#5940aa;color:white;border:0;border-radius:10px;font:inherit;font-weight:650;min-height:44px;padding:12px 16px;margin:8px 8px 0 0;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}input{width:20px;height:20px;vertical-align:middle}label{display:block}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300</p><h1>Laboratorio di prenotazione</h1><p class="notice"><strong>SOLO COLLAUDO.</strong> Massimo 30 prenotazioni sintetiche contemporanee, durata tecnica 15 minuti. Nessun posto reale è prenotato. Nessuna comunicazione viene inviata. Non è una scadenza commerciale.</p><section><h2>Stato della richiesta di prova</h2><p id="detail" role="status">Verifica della sessione…</p><div id="actions" hidden><label><input id="ack" type="checkbox"> Confermo la simulazione, senza prenotare posti reali.</label><button id="hold" disabled>Simula prenotazione</button></div><button id="release" hidden>Rilascia prenotazione di prova</button><button id="refresh">Aggiorna</button><p><a href="/candidatura-test">Torna alla candidatura di prova</a></p></section><section><h2>Eventi di comunicazione di prova</h2><p>Registrazione tecnica, senza destinatari o invii.</p><ul id="messages"></ul></section><p id="status" role="status" aria-live="polite"></p><p><a href="/">Torna al percorso</a></p></main><script src="/reservation-lab.js" defer></script></body></html>`;
+}
+function conversionReservationClient(){
+ const $=id=>document.getElementById(id);
+ let busy=false;
+ const labels={held:"Attiva",released:"Rilasciata",expired:"Scaduta"},names={application_received:"Ricezione richiesta registrata",withdrawal_received:"Ritiro richiesta registrato"};
+ function render(j){$("detail").textContent=j.reservation?(labels[j.reservation.state]||"Da verificare")+" · "+j.reservation.reference+" · termine tecnico "+new Date(j.reservation.expiresAt).toLocaleString("it-IT"):j.applicationStatus==="submitted_test"?"Richiesta di prova attiva, nessuna prenotazione.":j.applicationStatus==="withdrawn_test"?"Richiesta ritirata.":"Completa la candidatura di prova."; $("actions").hidden=!(j.applicationStatus==="submitted_test"&&!j.reservation);$("release").hidden=j.reservation?.state!=="held";$("messages").replaceChildren();for(const x of j.communications){const li=document.createElement("li");li.textContent=(names[x.kind]||"Evento di prova")+" — nessun invio";$("messages").append(li)}}
+ function buttons(){ $("hold").disabled=busy||!$("ack").checked||$("actions").hidden;$("release").disabled=busy;$("refresh").disabled=busy; }
+ async function run(action){if(busy)return;busy=true;buttons();try{const write=action!=="status",r=await fetch("/api/lab/reservation/"+action,{method:write?"POST":"GET",headers:write?{"Content-Type":"application/json"}:{},body:write?JSON.stringify({ack:true}):undefined,cache:"no-store",credentials:"same-origin",redirect:"error"}),j=await r.json();if(j.test&&Array.isArray(j.communications))render(j);if(!r.ok)throw Error(j.error||"Operazione non riuscita");$("status").textContent="Stato aggiornato. Nessun posto reale occupato."}catch(err){$("status").textContent=err.message}finally{busy=false;buttons()}}
+ $("ack").onchange=buttons;$("hold").onclick=()=>{if($("ack").checked)void run("hold")};$("release").onclick=()=>{if(confirm("Rilasciare la prenotazione di prova?"))void run("release")};$("refresh").onclick=()=>void run("status");void run("status");
+}
+async function conversionPacketFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(p.startsWith("/api/lab/reservation/"))return conversionReservationApi(r,e);
+ if(r.method==="GET"&&p==="/prenotazione-test")return html(conversionReservationPage());
+ if(r.method==="GET"&&p==="/reservation-lab.js")return new Response("("+conversionReservationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const res=await packetReleaseFetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&p==="/candidatura-test")return html((await res.text()).replace('<button id="download" class="alt" type="button">Scarica il riepilogo di prova</button>','<button id="download" class="alt" type="button">Scarica il riepilogo di prova</button><p><a class="cta" href="/prenotazione-test">Laboratorio di prenotazione e comunicazioni</a></p>'));
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.22.0-turbo",releaseId:"hqse-022-conversion-20261215-a",syntheticReservation:{capacity:30,ttlSeconds:900,enabled:true,realReservation:false},syntheticCommunicationIntents:true});
+ return res;
+}
+export default {fetch:conversionPacketFetch,scheduled:hqseFactoryScheduled};

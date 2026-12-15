@@ -69,11 +69,15 @@ state TEXT NOT NULL CHECK(state IN ('reviewed','needs_information','closed')),
 revision INTEGER NOT NULL CHECK(revision>=1),grant_id TEXT NOT NULL REFERENCES hqse_lab_review_grants(id),
 updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 
+CREATE TABLE hqse_lab_message_intents(session_id TEXT NOT NULL REFERENCES hqse_lab_applications(session_id) ON DELETE CASCADE,kind TEXT NOT NULL CHECK(kind IN ('application_received','withdrawal_received')),event_key TEXT NOT NULL CHECK(event_key=kind),status TEXT NOT NULL DEFAULT 'simulation_only' CHECK(status='simulation_only'),created_at INTEGER NOT NULL DEFAULT (unixepoch()),PRIMARY KEY(session_id,event_key));
+
 CREATE TABLE hqse_lab_payment_cases(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,installments INTEGER NOT NULL CHECK(installments BETWEEN 1 AND 24),status TEXT NOT NULL DEFAULT 'created' CHECK(status IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,simulated TEXT,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES lab_contracts(session_id,sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_lab_payment_events(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha,kind),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_lab_payment_receipts(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,sha TEXT NOT NULL,bytes BLOB NOT NULL CHECK(length(bytes)<=8192),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
+
+CREATE TABLE hqse_lab_reservations(session_id TEXT PRIMARY KEY REFERENCES hqse_lab_applications(session_id) ON DELETE CASCADE,reference TEXT NOT NULL UNIQUE CHECK(length(reference)=34 AND substr(reference,1,10)='HQSE-HOLD-'),created_at INTEGER NOT NULL DEFAULT (unixepoch()),expires_at INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','released')),released_at INTEGER,CHECK(expires_at=created_at+900),CHECK((state='held' AND released_at IS NULL) OR (state='released' AND released_at IS NOT NULL AND released_at>=created_at)));
 
 CREATE TABLE hqse_lab_review_events(session_id TEXT NOT NULL REFERENCES hqse_lab_applications(session_id) ON DELETE CASCADE,revision INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('reviewed','needs_information','closed')),grant_id TEXT NOT NULL REFERENCES hqse_lab_review_grants(id),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,revision));
 
@@ -99,13 +103,27 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTA
 
 CREATE INDEX hqse_admin_view_audit_grant ON hqse_admin_view_audit(grant_id,created);
 
+CREATE INDEX hqse_lab_reservation_active_idx ON hqse_lab_reservations(state,expires_at);
+
 CREATE TRIGGER capacity_guard BEFORE INSERT ON enrollments BEGIN SELECT CASE WHEN (SELECT active FROM cohorts WHERE id=1)!=1 OR (SELECT closes FROM cohorts WHERE id=1) IS NULL OR datetime((SELECT closes FROM cohorts WHERE id=1))<=datetime('now') OR (SELECT COUNT(*) FROM enrollments)>=(SELECT capacity FROM cohorts WHERE id=1) THEN RAISE(ABORT,'Cohort unavailable') END; END;
 
 CREATE TRIGGER hqse_lab_application_no_reopen BEFORE UPDATE ON hqse_lab_applications WHEN NEW.session_id<>OLD.session_id OR NEW.reference<>OLD.reference OR NEW.request_kind<>OLD.request_kind OR NEW.availability<>OLD.availability OR NEW.requirements<>OLD.requirements OR NEW.contact_preference<>OLD.contact_preference OR NEW.created<>OLD.created OR OLD.status<>'submitted_test' OR NEW.status<>'withdrawn_test' OR NEW.withdrawn IS NULL BEGIN SELECT RAISE(ABORT,'Invalid synthetic application transition'); END;
 
 CREATE TRIGGER hqse_lab_application_session_mode BEFORE UPDATE OF test ON sessions WHEN NEW.test IS NOT 1 AND EXISTS(SELECT 1 FROM hqse_lab_applications WHERE session_id=OLD.id) BEGIN SELECT RAISE(ABORT,'Synthetic application cannot become commercial'); END;
 
+CREATE TRIGGER hqse_lab_application_submit_intent AFTER INSERT ON hqse_lab_applications WHEN NEW.status='submitted_test' BEGIN INSERT INTO hqse_lab_message_intents(session_id,kind,event_key) VALUES(NEW.session_id,'application_received','application_received') ON CONFLICT(session_id,event_key) DO NOTHING; END;
+
 CREATE TRIGGER hqse_lab_application_test_only BEFORE INSERT ON hqse_lab_applications WHEN NOT EXISTS(SELECT 1 FROM sessions WHERE id=NEW.session_id AND test=1) BEGIN SELECT RAISE(ABORT,'Synthetic session required'); END;
+
+CREATE TRIGGER hqse_lab_application_withdraw_actions AFTER UPDATE OF status ON hqse_lab_applications WHEN OLD.status='submitted_test' AND NEW.status='withdrawn_test' BEGIN UPDATE hqse_lab_reservations SET state='released',released_at=unixepoch() WHERE session_id=NEW.session_id AND state='held'; INSERT INTO hqse_lab_message_intents(session_id,kind,event_key) VALUES(NEW.session_id,'withdrawal_received','withdrawal_received') ON CONFLICT(session_id,event_key) DO NOTHING; END;
+
+CREATE TRIGGER hqse_lab_message_intent_insert_guard BEFORE INSERT ON hqse_lab_message_intents WHEN NOT EXISTS(SELECT 1 FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=NEW.session_id AND s.test=1 AND ((NEW.kind='application_received' AND a.status='submitted_test') OR (NEW.kind='withdrawal_received' AND a.status='withdrawn_test'))) BEGIN SELECT RAISE(ABORT,'Synthetic event required'); END;
+
+CREATE TRIGGER hqse_lab_message_intent_no_update BEFORE UPDATE ON hqse_lab_message_intents BEGIN SELECT RAISE(ABORT,'Immutable synthetic communication intent'); END;
+
+CREATE TRIGGER hqse_lab_reservation_insert_guard BEFORE INSERT ON hqse_lab_reservations WHEN NEW.state<>'held' OR NEW.created_at<unixepoch()-5 OR NEW.created_at>unixepoch() OR NOT EXISTS(SELECT 1 FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=NEW.session_id AND s.test=1 AND a.status='submitted_test' AND s.updated>=datetime('now','-7 days')) OR (SELECT COUNT(*) FROM hqse_lab_reservations WHERE state='held' AND expires_at>unixepoch())>=30 BEGIN SELECT RAISE(ABORT,'Synthetic reservation not allowed or capacity reached'); END;
+
+CREATE TRIGGER hqse_lab_reservation_update_guard BEFORE UPDATE ON hqse_lab_reservations WHEN OLD.state<>'held' OR NEW.state<>'released' OR NEW.session_id<>OLD.session_id OR NEW.reference<>OLD.reference OR NEW.created_at<>OLD.created_at OR NEW.expires_at<>OLD.expires_at OR NEW.released_at IS NULL OR NEW.released_at>unixepoch() BEGIN SELECT RAISE(ABORT,'Invalid reservation transition'); END;
 
 CREATE TRIGGER hqse_lab_review_insert_event AFTER INSERT ON hqse_lab_candidate_reviews BEGIN INSERT INTO hqse_lab_review_events(session_id,revision,state,grant_id) VALUES(NEW.session_id,NEW.revision,NEW.state,NEW.grant_id); END;
 

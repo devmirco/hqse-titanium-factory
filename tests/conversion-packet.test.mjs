@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Script} from 'node:vm';
+import worker from '../src/worker.mjs';
+import {matchesRelease} from '../scripts/wait-for-release.mjs';
+const origin='https://hqse.example.invalid';
+test('release marker rejects stale version, different marker and open commercial gate',()=>{const m={environment:'staging',commercialEnrollmentEnabled:false,version:'v',releaseId:'r'},h={environment:'staging',enrollmentEnabled:false,version:'v',releaseId:'r'};assert.equal(matchesRelease(h,m),true);for(const x of [{...h,version:'old'},{...h,releaseId:'other'},{...h,enrollmentEnabled:true},{...h,environment:'production'},null])assert.equal(matchesRelease(x,m),false)});
+test('reservation endpoint rejects anonymous, incorrect origin and unsupported methods',async()=>{assert.equal((await worker.fetch(new Request(origin+'/api/lab/reservation/status'),{})).status,401);assert.equal((await worker.fetch(new Request(origin+'/api/lab/reservation/hold',{method:'POST',headers:{Origin:'https://other.invalid'}}),{})).status,403);assert.equal((await worker.fetch(new Request(origin+'/api/lab/reservation/hold'),{})).status,405);assert.equal((await worker.fetch(new Request(origin+'/api/lab/reservation/unknown'),{})).status,404);});
+test('reservation page is explicit simulation and client parses without persistent storage',async()=>{const p=await(await worker.fetch(new Request(origin+'/prenotazione-test'),{})).text();assert.match(p,/SOLO COLLAUDO/);assert.match(p,/15 minuti/);assert.match(p,/Nessuna comunicazione viene inviata/);const js=await(await worker.fetch(new Request(origin+'/reservation-lab.js'),{})).text();new Script(js);assert.doesNotMatch(js,/localStorage|sessionStorage|innerHTML/);const page=await(await worker.fetch(new Request(origin+'/candidatura-test'),{})).text();assert.match(page,/href="\/prenotazione-test"/);});

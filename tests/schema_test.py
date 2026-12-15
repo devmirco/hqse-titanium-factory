@@ -136,4 +136,65 @@ class SchemaTests(unittest.TestCase):
         self.db.execute("UPDATE hqse_lab_applications SET status='withdrawn_test',withdrawn=CURRENT_TIMESTAMP WHERE session_id=?",(s,))
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("INSERT INTO hqse_lab_candidate_reviews(session_id,state,revision,grant_id) VALUES(?,'reviewed',1,'reviewer')",(s,))
+    def lab_candidate(self,i):
+        s='lab-conversion-'+str(i)
+        self.db.execute("INSERT INTO sessions(id,test) VALUES(?,1)",(s,))
+        self.db.execute("INSERT INTO hqse_lab_applications(session_id,reference,request_kind,availability,requirements,contact_preference) VALUES(?,?,'orientation','5to10','to_verify','written')",(s,'HQSE-TEST-'+format(i,'024X')))
+        return s
+    def hold_lab(self,s,i):
+        self.db.execute("INSERT INTO hqse_lab_reservations(session_id,reference,expires_at) VALUES(?,?,unixepoch()+900)",(s,'HQSE-HOLD-'+format(i,'024X')))
+    def test_lab_capacity_release_and_expiry(self):
+        clock=[1800000000]
+        self.db.create_function('unixepoch',0,lambda:clock[0])
+        for i in range(30): self.hold_lab(self.lab_candidate(i),i)
+        other=self.lab_candidate(30)
+        with self.assertRaises(sqlite3.IntegrityError): self.hold_lab(other,30)
+        self.db.execute("UPDATE hqse_lab_reservations SET state='released',released_at=unixepoch() WHERE session_id='lab-conversion-0'")
+        self.hold_lab(other,30)
+        clock[0]+=901
+        self.hold_lab(self.lab_candidate(31),31)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_reservations WHERE state='held' AND expires_at>unixepoch()").fetchone()[0],1)
+        with self.assertRaises(sqlite3.IntegrityError): self.hold_lab('lab-conversion-0',999)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM enrollments").fetchone()[0],0)
+    def test_lab_events_atomic_and_immutable(self):
+        s=self.lab_candidate(50)
+        self.hold_lab(s,50)
+        self.db.execute("INSERT INTO hqse_lab_message_intents(session_id,kind,event_key) VALUES(?,'application_received','application_received') ON CONFLICT(session_id,event_key) DO NOTHING",(s,))
+        self.db.execute("UPDATE hqse_lab_applications SET status='withdrawn_test',withdrawn=CURRENT_TIMESTAMP WHERE session_id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT state FROM hqse_lab_reservations WHERE session_id=?",(s,)).fetchone()[0],'released')
+        self.assertEqual(self.db.execute("SELECT kind,status FROM hqse_lab_message_intents WHERE session_id=? ORDER BY kind",(s,)).fetchall(),[('application_received','simulation_only'),('withdrawal_received','simulation_only')])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0],0)
+        with self.assertRaises(sqlite3.IntegrityError): self.db.execute("UPDATE hqse_lab_reservations SET state='held',released_at=NULL WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError): self.db.execute("UPDATE hqse_lab_message_intents SET status='sent' WHERE session_id=?",(s,))
+        self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_message_intents").fetchone()[0],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_reservations").fetchone()[0],0)
+    def test_lab_31_concurrent_writers(self):
+        import concurrent.futures, tempfile, threading
+        with tempfile.TemporaryDirectory() as tmp:
+            path=str(pathlib.Path(tmp)/'race.db')
+            db=sqlite3.connect(path)
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('PRAGMA journal_mode=WAL')
+            db.executescript(SCHEMA)
+            db.execute("INSERT INTO cohorts(id,capacity,active) VALUES(1,30,0)")
+            for i in range(31):
+                s='race-'+str(i)
+                db.execute("INSERT INTO sessions(id,test) VALUES(?,1)",(s,))
+                db.execute("INSERT INTO hqse_lab_applications(session_id,reference,request_kind,availability,requirements,contact_preference) VALUES(?,?,'orientation','5to10','to_verify','written')",(s,'HQSE-TEST-'+format(i,'024X')))
+            db.commit()
+            barrier=threading.Barrier(31)
+            def attempt(i):
+                cx=sqlite3.connect(path,timeout=20)
+                cx.execute('PRAGMA foreign_keys=ON')
+                try:
+                    barrier.wait(timeout=20)
+                    cx.execute("INSERT INTO hqse_lab_reservations(session_id,reference,expires_at) SELECT ?,?,unixepoch()+900 WHERE (SELECT COUNT(*) FROM hqse_lab_reservations WHERE state='held' AND expires_at>unixepoch())<30",('race-'+str(i),'HQSE-HOLD-'+format(i,'024X')))
+                    cx.commit()
+                    return cx.execute("SELECT COUNT(*) FROM hqse_lab_reservations WHERE session_id=?",('race-'+str(i),)).fetchone()[0]
+                finally: cx.close()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=31) as pool:
+                self.assertEqual(sum(pool.map(attempt,range(31))),30)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM enrollments").fetchone()[0],0)
+            db.close()
 if __name__=='__main__': unittest.main(verbosity=2)
