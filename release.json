@@ -2,8 +2,8 @@
   "environment": "staging",
   "commercialEnrollmentEnabled": false,
   "publicSourceSha": "d67c30f6ad0630cc307a8d74cf3ee3033bf2c618bbd191a05892e759c5ddd6d8",
-  "expectedDeployedSha": "37620129d68e1293f7078669fda0e9ae4890c1374b8dbc30ae9c017ff58e4943",
+  "expectedDeployedSha": "959f29506451bb2e1432648b2c6ce9886ca9b36f6f27160918ccf45892537204",
   "version": "0.18.1-turbo",
   "hydrationRequired": true,
-  "liveSmokeReady": false
+  "liveSmokeReady": true
 }
