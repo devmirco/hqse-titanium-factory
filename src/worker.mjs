@@ -321,7 +321,7 @@ async function adminSummaryApi(r,e){
    const safe={};for(const field of ADMIN_METRIC_FIELDS){const n=row[field];if(!Number.isSafeInteger(n)||n<0)throw Error("Invalid metric");safe[field]=n;}metrics[row.mode]=safe;
   }
   if(!metrics.test||!metrics.commercial)throw Error("Missing aggregates");
-  await e.DB.prepare("INSERT INTO hqse_admin_view_audit(grant_id,kind) VALUES(?,'summary_viewed')").bind(grant.id).run();
+  const accessAudit=await e.DB.prepare("INSERT INTO hqse_admin_view_audit(grant_id,kind) SELECT id,'summary_viewed' FROM hqse_admin_view_grants WHERE id=? AND role='viewer' AND revoked_at IS NULL AND expires_at>unixepoch()").bind(grant.id).run();if(accessAudit.success!==true||accessAudit.meta?.changes!==1)return json({error:"Accesso non autorizzato"},401);
   return json({readOnly:true,environment:"staging",generatedAt:new Date().toISOString(),accessExpiresAt:new Date(grant.expires_at*1000).toISOString(),capacity:cohort.capacity,commercialEnrollmentEnabled:false,dossierAvailable:doc.dossier===true,metrics,notice:"Current retained sessions, not historical visitors, not conversion rates. Test branch separate. No personal data."});
  }catch(e){return json({error:"Riepilogo non disponibile"},503);}
 }
@@ -1112,4 +1112,92 @@ async function relationshipReleaseFetch(r,e,ctx){
  return res;
 }
 export {relationBody,previewRowView,relationshipRowView,RELATION_SEQUENCE};
-export default {fetch:relationshipReleaseFetch,scheduled:integratedSafetyScheduled};
+
+const ARCHIVE_SELECT="SELECT p.reference,p.status,p.created,p.simulated,p.installments,p.contract_sha,c.body,a.accepted_at,m.first_month,m.party,m.version,d.simulation_ack,d.terms_ack,d.privacy_ack,z.sha receipt_sha,length(z.bytes) receipt_size,p.session_id FROM hqse_lab_payment_cases p JOIN sessions s ON s.id=p.session_id AND s.test=1 JOIN lab_contracts c ON c.session_id=p.session_id AND c.sha=p.contract_sha JOIN lab_acceptances a ON a.session_id=p.session_id AND a.sha=p.contract_sha AND a.kind='TEST_ONLY' AND a.identity='Candidato Test' LEFT JOIN hqse_lab_individual_cases m ON m.session_id=p.session_id AND m.sha=p.contract_sha LEFT JOIN hqse_lab_case_declarations d ON d.session_id=p.session_id AND d.sha=p.contract_sha LEFT JOIN hqse_lab_payment_receipts z ON z.session_id=p.session_id AND z.contract_sha=p.contract_sha";
+function archiveReference(x){return typeof x==="string"&&/^HQSE-TEST-[A-F0-9]{24}$/.test(x)}
+async function archiveGrant(r,db){
+ const token=(r.headers.get("Authorization")||"").match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)return null;
+ const digest=await hashHex(new TextEncoder().encode(token));
+ const g=await db.prepare("SELECT id,role,expires_at FROM hqse_lab_archive_grants WHERE token_hash=? AND role='case_auditor' AND revoked_at IS NULL AND expires_at>unixepoch()").bind(digest).first();
+ return g&&g.role==="case_auditor"&&Number.isSafeInteger(g.expires_at)&&g.expires_at>Math.floor(Date.now()/1000)?g:null;
+}
+async function archiveAudit(db,g,kind,ref){
+ const r=await db.prepare("INSERT INTO hqse_lab_archive_audit(grant_id,kind,reference) SELECT id,?,? FROM hqse_lab_archive_grants WHERE id=? AND role='case_auditor' AND revoked_at IS NULL AND expires_at>unixepoch()").bind(kind,ref,g.id).run();
+ return r.success===true&&r.meta?.changes===1;
+}
+function archiveRow(row){
+ if(!row||!archiveReference(row.reference)||!["created","receipt_received","simulated_confirmed"].includes(row.status)||!Number.isInteger(row.installments)||row.installments<1||row.installments>24||!/^[a-f0-9]{64}$/.test(row.contract_sha)||!row.accepted_at)return null;
+ if(row.receipt_sha!==null&&row.receipt_sha!==undefined&&(!/^[a-f0-9]{64}$/.test(row.receipt_sha)||!Number.isInteger(row.receipt_size)||row.receipt_size<1||row.receipt_size>8192))return null;
+ const plan=schedulePlan(row.installments,row.first_month||"2027-01");if(!plan)return null;
+ return {reference:row.reference,status:row.status,created:row.created,simulatedAt:row.simulated||null,acceptedAt:row.accepted_at,contractSha:row.contract_sha,version:row.version==="LAB-2"?"LAB-2":"LAB-1",party:["consumer","professional"].includes(row.party)?row.party:null,plan,receipt:row.receipt_sha?{sha:row.receipt_sha,size:row.receipt_size}:null};
+}
+async function archiveValidatedContract(row){
+ const v=archiveRow(row);if(!v||typeof row.body!=="string"||await hashHex(new TextEncoder().encode(row.body))!==row.contract_sha)return null;
+ if(v.version==="LAB-2"){
+  if(!v.party||row.simulation_ack!==1||row.terms_ack!==1||row.privacy_ack!==1||!row.first_month)return null;
+  const input=individualCaseInput({party:v.party,n:row.installments,firstMonth:row.first_month});
+  const reference="HQSE-LAB-"+(await hashHex(new TextEncoder().encode("individual:"+row.session_id))).slice(0,20).toUpperCase();
+  if(!input||row.body!==individualCaseText(input,reference))return null;
+ }else if(row.body!==draftContract(row.installments))return null;
+ return {...v,contractText:row.body,declarations:v.version==="LAB-2"?{simulation:true,terms:true,privacy:true}:null};
+}
+async function archiveApi(r,e){
+ const u=new URL(r.url),kind=u.pathname.split("/").pop(),db=e.DB;
+ if(!["list","case","receipt"].includes(kind))return json({error:"Percorso non disponibile"},404);
+ if(r.method!=="GET")return json({error:"Metodo non consentito"},405);
+ try{
+ const g=await archiveGrant(r,db);if(!g)return json({error:"Accesso non autorizzato"},401,{"WWW-Authenticate":"Bearer"});
+ if(kind==="list"){
+  const p=u.searchParams.get("page")??"0",state=u.searchParams.get("state")??"all";
+  if(!/^(?:0|[1-9]\d{0,2})$/.test(p)||!["all","created","receipt_received","simulated_confirmed"].includes(state)||[...u.searchParams.keys()].some(k=>!["page","state"].includes(k))||u.searchParams.getAll("page").length>1||u.searchParams.getAll("state").length>1)return json({error:"Filtro non valido"},400);
+  const page=Number(p),rows=await db.prepare(ARCHIVE_SELECT+" WHERE (?='all' OR p.status=?) ORDER BY p.created DESC,p.reference LIMIT 26 OFFSET ?").bind(state,state,page*25).all();
+  const safe=rows.results.slice(0,25).map(archiveRow);if(safe.some(x=>x===null))return json({error:"Fascicoli non verificabili"},503);
+  if(!await archiveAudit(db,g,"list",null))return json({error:"Accesso non autorizzato"},401);
+  return json({test:true,readOnly:true,commercialEnrollmentEnabled:false,deliveryEnabled:false,page,hasNext:rows.results.length>25,rows:safe,accessExpiresAt:new Date(g.expires_at*1000).toISOString()});
+ }
+ const ref=u.searchParams.get("reference");
+ if([...u.searchParams.keys()].length!==1||u.searchParams.getAll("reference").length!==1||!archiveReference(ref))return json({error:"Riferimento sintetico richiesto"},400);
+ const row=await db.prepare(ARCHIVE_SELECT+" WHERE p.reference=?").bind(ref).first();
+ if(!row)return json({error:"Fascicolo non disponibile"},404);
+ const v=await archiveValidatedContract(row);if(!v)return json({error:"Integrità fascicolo non verificabile"},503);
+ if(kind==="case"){
+  if(!await archiveAudit(db,g,"case",ref))return json({error:"Accesso non autorizzato"},401);
+  return json({test:true,readOnly:true,realPayment:false,commercialEnrollmentEnabled:false,case:v});
+ }
+ if(!v.receipt)return json({error:"Ricevuta sintetica non disponibile"},404);
+ const stored=await db.prepare("SELECT z.bytes,z.sha FROM hqse_lab_payment_receipts z JOIN hqse_lab_payment_cases p ON p.session_id=z.session_id AND p.contract_sha=z.contract_sha JOIN sessions s ON s.id=p.session_id AND s.test=1 WHERE p.reference=? AND z.sha=?").bind(ref,v.receipt.sha).first();
+ if(!stored)return json({error:"Ricevuta non disponibile"},404);
+ const bytes=new Uint8Array(stored.bytes),fixture=labPaymentPdf(ref);
+ if(bytes.length!==v.receipt.size||bytes.length!==fixture.length||await hashHex(bytes)!==v.receipt.sha||await hashHex(fixture)!==v.receipt.sha)return json({error:"Integrità ricevuta non verificabile"},503);
+ if(!await archiveAudit(db,g,"receipt",ref))return json({error:"Accesso non autorizzato"},401);
+ return new Response(bytes,{headers:{...H,"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="HQSE-ricevuta-di-prova.pdf"'}});
+ }catch{return json({error:"Archivio di prova non disponibile"},503)}
+}
+function archivePage(){return '<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Fascicoli di prova</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.5 system-ui}main{max-width:1000px;margin:auto;padding:20px}section,article{background:white;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:12px 0}label{display:block;margin:10px 0}input,select,button{font:inherit;min-height:44px;max-width:100%;padding:10px}input{width:100%}button{background:white;border:1px solid #4530a0;border-radius:10px;color:#4530a0;margin:6px}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}li{margin:8px 0}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5143bd;outline-offset:3px}</style><main><p>HQSE FREEDOM 300 · SOLO COLLAUDO</p><h1>Archivio fascicoli di prova</h1><p>Accesso riservato di sola lettura con chiave dedicata. Sono visibili soltanto i casi sintetici di pagamento associati a una bozza accettata. Nessun dato personale, incasso, ammissione o firma reale.</p><section id="login"><form id="form"><label for="key">Chiave temporanea di consultazione</label><input id="key" type="password" maxlength="64" required autocomplete="off" spellcheck="false"><button>Accedi</button></form></section><p id="status" role="status" aria-live="polite"></p><section id="archive" hidden><label for="filter">Stato</label><select id="filter"><option value="all">Tutti</option><option value="created">Creati</option><option value="receipt_received">Ricevuta di prova</option><option value="simulated_confirmed">Confermati in simulazione</option></select><button id="refresh" type="button">Aggiorna</button><button id="lock" type="button">Blocca</button><p id="page"></p><div id="rows"></div><button id="prev" type="button">Indietro</button><button id="next" type="button">Avanti</button></section><section id="detail" hidden><h2>Fascicolo e scadenziario di prova</h2><p id="meta"></p><pre id="doc"></pre><ol id="schedule"></ol><button id="receipt" type="button" disabled>Scarica ricevuta fittizia verificata</button><button id="close" type="button">Chiudi fascicolo</button></section><p><a href="/admin">Riepilogo amministrativo</a> · <a href="/admin/candidature">Revisione candidature</a></p></main><script src="/admin-archive.js" defer></script></html>'}
+function archiveClient(){
+ const $=id=>document.getElementById(id),el=(tag,text)=>{const a=document.createElement(tag);a.textContent=text;return a};
+ let key="",generation=0,busy=false,page=0,selected=null;
+ const names={created:"Caso creato",receipt_received:"Ricevuta di prova registrata",simulated_confirmed:"Conferma simulata"};
+ const note=t=>$("status").textContent=t;
+ function close(){selected=null;$("detail").hidden=true;$("doc").textContent="";$("meta").textContent="";$("schedule").replaceChildren();$("receipt").disabled=true}
+ function lock(t="Pannello bloccato."){generation++;key="";$("key").value="";page=0;close();$("rows").replaceChildren();$("archive").hidden=true;$("login").hidden=false;$("page").textContent="";note(t)}
+ async function request(path,binary=false){const r=await fetch("/api/admin/archive/"+path,{cache:"no-store",credentials:"same-origin",redirect:"error",headers:{Authorization:"Bearer "+key}});if(r.status===401||r.status===403){lock("Accesso scaduto o non autorizzato.");return null}if(!r.ok)throw Error("Operazione non disponibile.");return binary?r.blob():r.json()}
+ async function load(){const g=generation,j=await request("list?page="+page+"&state="+encodeURIComponent($("filter").value));if(!j||g!==generation)return;$("rows").replaceChildren();close();for(const row of j.rows){const a=el("article",""),b=el("button","Apri fascicolo");b.type="button";b.onclick=()=>void run(()=>detail(row.reference));a.append(el("strong",row.reference),el("p",names[row.status]+" · "+row.plan.installments.length+" rate di prova"),b);$("rows").append(a)}if(!j.rows.length)$("rows").append(el("p","Nessun caso di prova per il filtro."));$("page").textContent="Pagina "+(j.page+1);$("prev").disabled=j.page===0;$("next").disabled=!j.hasNext;$("archive").hidden=false;$("login").hidden=true;note("Archivio aggiornato.")}
+ async function detail(ref){const g=generation,j=await request("case?reference="+encodeURIComponent(ref));if(!j||g!==generation)return;selected=j.case;$("meta").textContent=selected.reference+" · "+selected.version+" · SHA-256 "+selected.contractSha;$("doc").textContent=selected.contractText;$("schedule").replaceChildren();for(const x of selected.plan.installments)$("schedule").append(el("li",x.number+" · "+x.dueDate+" · "+(x.amountCents/100).toLocaleString("it-IT",{style:"currency",currency:"EUR"})));$("receipt").disabled=!selected.receipt;$("detail").hidden=false;note("Integrità della bozza verificata.")}
+ async function run(fn){if(busy||!key)return;busy=true;const g=generation;try{await fn()}catch(err){if(g===generation){note(err.message);if($("archive").hidden)lock(err.message)}}finally{busy=false}}
+ $("form").onsubmit=e=>{e.preventDefault();if(busy)return;key=$("key").value.trim();$("key").value="";if(!/^[a-f0-9]{64}$/.test(key)){lock("Formato chiave non valido.");return}page=0;void run(load)};
+ $("refresh").onclick=()=>void run(load);$("lock").onclick=()=>lock();$("close").onclick=close;$("filter").onchange=()=>{if(!busy){page=0;void run(load)}};$("prev").onclick=()=>{if(!busy&&page>0){page--;void run(load)}};$("next").onclick=()=>{if(!busy&&!$("next").disabled){page++;void run(load)}};
+ $("receipt").onclick=()=>{if(!selected?.receipt)return;const ref=selected.reference,g=generation;void run(async()=>{const blob=await request("receipt?reference="+encodeURIComponent(ref),true);if(!blob||g!==generation||selected?.reference!==ref)return;const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="HQSE-ricevuta-di-prova.pdf";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)})};window.addEventListener("pagehide",()=>lock());
+}
+async function archiveReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(p.startsWith("/api/admin/archive/"))return archiveApi(r,e);
+ if(r.method==="GET"&&p==="/admin/fascicoli")return html(archivePage());
+ if(r.method==="GET"&&p==="/admin-archive.js")return new Response("("+archiveClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const res=await relationshipReleaseFetch(r,e,ctx);if(!res.ok||r.method!=="GET")return res;
+ if(p==="/health")return json({...await res.json(),version:"0.26.0-turbo",releaseId:"hqse-026-archive-20261215-a",syntheticArchive:true,archiveRole:"case_auditor"});
+ if(p==="/admin")return html((await res.text()).replace("</main>",'<p><a href="/admin/fascicoli">Archivio fascicoli di prova (chiave dedicata)</a></p></main>'));
+ return res;
+}
+export {archiveRow,archiveValidatedContract,archiveAudit};
+export default {fetch:archiveReleaseFetch,scheduled:integratedSafetyScheduled};
