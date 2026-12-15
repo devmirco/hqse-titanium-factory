@@ -744,4 +744,106 @@ async function conversionPacketFetch(r,e,ctx){
  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.22.0-turbo",releaseId:"hqse-022-conversion-20261215-a",syntheticReservation:{capacity:30,ttlSeconds:900,enabled:true,realReservation:false},syntheticCommunicationIntents:true});
  return res;
 }
-export default {fetch:conversionPacketFetch,scheduled:hqseFactoryScheduled};
+
+const REQUEST_BUDGET_SQL="INSERT INTO hqse_request_budget(scope,bucket,hits) VALUES(?,?,1) ON CONFLICT(scope,bucket) DO UPDATE SET hits=hits+1 WHERE hits<? RETURNING hits";
+async function requestBudget(db,scope,limit,now=Date.now()){
+ const bucket=Math.floor(now/60000);
+ const row=await db.prepare(REQUEST_BUDGET_SQL).bind(scope,bucket,limit).first();
+ return row!==null&&Number.isInteger(row?.hits)&&row.hits>=1&&row.hits<=limit;
+}
+function studyEstimate(hours){
+ const estimates={"Meno di 5 ore":[null,null,"Più di 60 settimane se mantieni meno di 5 ore settimanali."],"5–10 ore":[30,60,"Circa 30–60 settimane."],"10–15 ore":[20,30,"Circa 20–30 settimane."],"15–20 ore":[15,20,"Circa 15–20 settimane."],"Oltre 20 ore":[null,15,"Meno di 15 settimane al ritmo dichiarato."]};
+ const x=estimates[hours];if(!x)return null;
+ return {nominalHours:300,weeklyAvailability:hours,minWeeks:x[0],maxWeeks:x[1],label:x[2]+" Stima aritmetica sulle 300 ore nominali; calendario, prerequisiti, frequenza, recuperi ed esami da confermare."};
+}
+const ONBOARDING_TEMPLATES=Object.freeze({
+ application_received:{subject:"La richiesta di prova è stata registrata",body:"Grazie per aver completato il percorso orientativo. La tua richiesta di collaudo è disponibile nella sessione. Non costituisce ammissione, iscrizione o prenotazione reale."},
+ withdrawal_received:{subject:"Il ritiro della richiesta di prova è stato registrato",body:"La richiesta sintetica è stata ritirata. Nessun posto reale è stato occupato e non è dovuto alcun pagamento."}
+});
+function onboardingView(row,estimate){
+ const active=row.application_status==="submitted_test",withdrawn=row.application_status==="withdrawn_test";
+ const steps=[{label:"Orientamento completato",done:row.orientation_complete===1},{label:"Richiesta di prova attiva",done:active},{label:"Revisione umana di prova",done:active&&row.review_state==="reviewed"},{label:"Contratto e ricevuta sintetici verificati",done:active&&row.payment_confirmed===1}];
+ const ready=steps.every(x=>x.done)&&!withdrawn;
+ const messages=JSON.parse(row.intents||"[]").filter(x=>Object.hasOwn(ONBOARDING_TEMPLATES,x.kind)&&x.status==="simulation_only").map(x=>({kind:x.kind,status:"simulation_only",...ONBOARDING_TEMPLATES[x.kind]}));
+ return {test:true,commercialEnrollmentEnabled:false,realEnrollment:false,deliveryEnabled:false,withdrawn,ready,steps,studyEstimate:estimate,messages,nextAction:withdrawn?"Richiesta ritirata: nessuna azione commerciale.":ready?"Collaudo completato. Verifica umana e autorizzazioni commerciali ancora necessarie.":steps.find(x=>!x.done)?.label||"Verifica amministrativa"};
+}
+async function onboardingApi(r,e){
+ const u=new URL(r.url);if(r.method!=="GET")return json({error:"Metodo non consentito"},405);
+ if(u.search)return json({error:"Parametri non consentiti"},400);
+ try{
+ const s=await getSession(r,e.DB);if(!s)return json({error:"Sessione sintetica richiesta"},401);
+ const a=JSON.parse(s.answers),row=await e.DB.prepare("SELECT a.status application_status,v.state review_state,EXISTS(SELECT 1 FROM hqse_lab_payment_cases p WHERE p.session_id=s.id AND p.status='simulated_confirmed') payment_confirmed,COALESCE((SELECT json_group_array(json_object('kind',kind,'status',status)) FROM (SELECT kind,status FROM hqse_lab_message_intents WHERE session_id=s.id ORDER BY created_at,kind)),'[]') intents FROM sessions s LEFT JOIN hqse_lab_applications a ON a.session_id=s.id LEFT JOIN hqse_lab_candidate_reviews v ON v.session_id=s.id WHERE s.id=? AND s.test=1 AND s.updated>=datetime('now','-7 days')").bind(s.id).first();
+ if(!row)return json({error:"Sessione non disponibile"},401);
+ return json(onboardingView({...row,orientation_complete:completeQ(a)?1:0},studyEstimate(a.hours)));
+ }catch{return json({error:"Onboarding di prova non disponibile"},503)}
+}
+function onboardingPage(){return '<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HQSE | Avvio percorso di prova</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.6 system-ui}main{max-width:760px;margin:auto;padding:20px}section{border:1px solid #dfe4ef;border-radius:20px;background:#fff;padding:22px;margin:18px 0}a,button{display:inline-block;padding:12px;margin:4px;color:#40319e;font:inherit}button{border:1px solid #40319e;border-radius:12px;background:white}li{margin:12px 0}article{border-top:1px solid #ddd;padding:12px 0}h1{font-size:clamp(28px,6vw,46px)}:focus-visible{outline:3px solid #5143bd;outline-offset:3px}</style><main><p>HQSE FREEDOM 300 · COLLAUDO</p><h1>Il tuo avvio professionale</h1><p>Nessun dato reale, iscrizione, invio o pagamento. Consulta solo lo stato della tua sessione sintetica.</p><section><h2>Checklist di avvio</h2><p id="status" role="status">Verifica in corso.</p><ol id="steps"></ol><p id="next"></p><p id="estimate"></p><button id="refresh" type="button">Aggiorna</button></section><section><h2>Anteprima comunicazioni</h2><p>Nessun destinatario e nessun invio. Questi testi sono esempi legati a eventi di prova registrati.</p><div id="messages"></div></section><p><a href="/orientamento">Orientamento</a><a href="/candidatura-test">Candidatura di prova</a><a href="/laboratorio">Laboratorio contrattuale</a></p></main><script src="/onboarding-test.js" defer></script></html>'}
+function onboardingClient(){
+ const $=id=>document.getElementById(id),el=(tag,value)=>{const a=document.createElement(tag);a.textContent=value;return a};
+ async function load(){
+  $("refresh").disabled=true;
+  $("steps").replaceChildren();$("messages").replaceChildren();$("next").textContent="";$("estimate").textContent="";
+  try{const r=await fetch("/api/lab/onboarding",{cache:"no-store",credentials:"same-origin",redirect:"error"}),j=await r.json();if(!r.ok||!j.test)throw Error(j.error||"Stato non disponibile");
+   for(const step of j.steps)$("steps").append(el("li",(step.done?"Completato: ":"Da completare: ")+step.label));
+   $("next").textContent="Prossimo passo: "+j.nextAction;
+   $("estimate").textContent=j.studyEstimate?.label||"Completa la disponibilità settimanale nell'orientamento.";
+   for(const m of j.messages){const a=el("article","");a.append(el("strong",m.subject),el("p",m.body),el("p","Solo anteprima; nessun invio."));$("messages").append(a)}
+   if(!j.messages.length)$("messages").append(el("p","Nessun evento di comunicazione registrato."));
+   $("status").textContent=j.ready?"Checklist tecnica completata; nessuna iscrizione reale.":"Stato di prova aggiornato.";
+  }catch(err){$("status").textContent=err.message}finally{$("refresh").disabled=false}
+ }
+ $("refresh").onclick=()=>void load();void load();
+}
+async function integratedSafetyFetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ try{
+ if(r.method==="POST"&&p.startsWith("/api/")&&r.headers.get("Origin")===u.origin&&(r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()==="application/json"){
+   const bytes=await labPaymentRead(r,8192);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+   let b;try{b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes))}catch{return json({error:"JSON non valido"},400)}
+   if(!b||typeof b!=="object"||Array.isArray(b))return json({error:"Oggetto JSON richiesto"},400);
+   if(p==="/api/start"){
+    if(Object.keys(b).length!==0||u.search)return json({error:"Richiesta di avvio non valida"},400);
+    if(!await requestBudget(e.DB,"start",120))return json({error:"Troppe richieste di avvio. Riprova tra un minuto."},429,{"Retry-After":"60"});
+   }
+   if(p==="/api/answer"){
+    if(Object.keys(b).length!==2||!Q.some(q=>q[0]===b.key&&q[2].includes(b.value))||u.search)return json({error:"Risposta non valida"},400);
+    const s=await getSession(r,e.DB);if(!s)return json({error:"Sessione richiesta"},401);
+    const scope="answer:"+await hashHex(new TextEncoder().encode(s.id+":"+Math.floor(Date.now()/60000)));
+    if(!await requestBudget(e.DB,scope,60))return json({error:"Troppe risposte. Riprova tra un minuto."},429,{"Retry-After":"60"});
+   }
+   const headers=new Headers(r.headers);headers.delete("Content-Length");
+   r=new Request(r.url,{method:r.method,headers,body:bytes});
+ }
+ if(p==="/api/lab/onboarding")return await onboardingApi(r,e);
+ if(r.method==="GET"&&p==="/onboarding-test")return html(onboardingPage());
+ if(r.method==="GET"&&p==="/onboarding-test.js")return new Response("("+onboardingClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const res=await conversionPacketFetch(r,e,ctx);
+ if(!res.ok||r.method!=="GET")return res;
+ if(p==="/health")return json({...await res.json(),version:"0.23.0-turbo",releaseId:"hqse-023-integrated-20261215-a",syntheticOnboarding:true,requestBodyLimit:8192,orientationRateLimit:true});
+ if(p==="/api/profile"){
+  const s=await getSession(r,e.DB);if(!s)return json({error:"Sessione richiesta"},401);
+  return json({...await res.json(),studyEstimate:studyEstimate(JSON.parse(s.answers).hours)});
+ }
+ if(p==="/app.js"){
+  const raw=await res.text(),marker='app.append(grid,button("Scarica il profilo"';
+  const insert='if(p.studyEstimate){const tile=el("div",undefined,"tile");tile.append(el("strong","Tempo formativo indicativo"),el("p",p.studyEstimate.label));grid.append(tile)}';
+  const exportMarker='+ "\\n\\nDocumento orientativo di collaudo, non certificazione professionale."';
+  const exactExport=raw.includes(exportMarker)?exportMarker:'+\"\\n\\nDocumento orientativo di collaudo, non certificazione professionale.\"';
+  const text=raw.replace(marker,insert+marker).replace(exactExport,'+(p.studyEstimate?"\\n\\nTempo formativo indicativo: "+p.studyEstimate.label:"")'+exactExport);
+  return new Response(text,{headers:res.headers});
+ }
+ if(["/","/orientamento","/candidatura-test","/prenotazione-test","/laboratorio"].includes(p)){
+  let page=await res.text();page=page.replace("</main>",'<p><a href="/onboarding-test">Checklist di avvio e comunicazioni di prova</a></p></main>');
+  return html(page);
+ }
+ return res;
+ }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
+}
+async function integratedSafetyScheduled(controller,env){
+ if(["*/15 * * * *","5 2 * * *"].includes(controller.cron)){
+  try{await env.DB.prepare("DELETE FROM hqse_request_budget WHERE bucket<?").bind(Math.floor(Date.now()/60000)-15).run()}catch{console.warn("Request budget cleanup unavailable")}
+ }
+ return hqseFactoryScheduled(controller,env);
+}
+export {studyEstimate,onboardingView,requestBudget};
+export default {fetch:integratedSafetyFetch,scheduled:integratedSafetyScheduled};

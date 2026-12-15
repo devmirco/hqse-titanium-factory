@@ -171,3 +171,4 @@ EXISTS(SELECT 1 FROM hqse_lab_payment_cases c WHERE c.session_id=s.id AND c.stat
 EXISTS(SELECT 1 FROM payment_requests p WHERE p.session_id=s.id AND p.verified IS NOT NULL) AS payment_verification_recorded,
 EXISTS(SELECT 1 FROM enrollments c WHERE c.session_id=s.id) AS enrollment_recorded
 FROM sessions s WHERE s.test IN (0,1);
+CREATE TABLE IF NOT EXISTS hqse_request_budget(scope TEXT NOT NULL CHECK(length(scope) BETWEEN 1 AND 80),bucket INTEGER NOT NULL CHECK(bucket>=0),hits INTEGER NOT NULL CHECK(hits BETWEEN 1 AND 120),PRIMARY KEY(scope,bucket)) WITHOUT ROWID;
