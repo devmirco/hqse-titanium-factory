@@ -9,6 +9,10 @@ async function get(path){let r=await fetch(origin+path,{cache:'no-store',signal:
 async function post(path,data,expected=200,sendOrigin=true){let r=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(sendOrigin?{Origin:origin}:{}),...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});assert.equal(r.status,expected,path);return r;}
 let health=await (await get('/health')).json();assert.equal(health.environment,'staging');assert.equal(health.enrollmentEnabled,false);assert.equal(health.capacity,30);
 assert.equal(health.offerMode,'web-only');
+assert.equal(health.individualCaseLab,true);assert.equal(health.authorizedSyntheticCopy,true);assert.equal(health.candidateProgress,true);
+const individualPage=await(await get('/fascicolo-test')).text();assert.match(individualPage,/Autorizzo la copia esclusivamente/);verifyPublicCopy(individualPage,'live individual case');new Script(await(await get('/fascicolo-test.js')).text());
+for(const path of ['/api/lab/case/list','/api/lab/progress'])assert.equal((await fetch(origin+path,{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,401);
+console.log('Live individual case shell, explicit copy authorization control and anonymous denial verified');
 assert.equal(health.syntheticOnboarding,true);assert.equal(health.requestBodyLimit,8192);assert.equal(health.orientationRateLimit,true);
 const onboardingPage=await(await get('/onboarding-test')).text();assert.match(onboardingPage,/Checklist di avvio/);verifyPublicCopy(onboardingPage,'live onboarding shell');new Script(await(await get('/onboarding-test.js')).text());
 assert.equal((await fetch(origin+'/api/lab/onboarding',{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,401);
@@ -90,6 +94,7 @@ const initialOnboarding=await(await get('/api/lab/onboarding')).json();assert.eq
   const withdrawn=await(await post('/api/lab/application/withdraw',{ack:true})).json();assert.equal(withdrawn.application.status,'withdrawn_test');assert.equal(withdrawn.application.reference,candidate.application.reference);const withdrawnAgain=await(await post('/api/lab/application/withdraw',{ack:true})).json();assert.equal(withdrawnAgain.application.withdrawn,withdrawn.application.withdrawn);await post('/api/lab/application/submit',candidateInput,409);
   const afterHold=await(await get('/api/lab/reservation/status')).json();assert.equal(afterHold.reservation.state,'released');assert.deepEqual(afterHold.communications.map(x=>x.kind),['application_received','withdrawal_received']);assert.equal(afterHold.communications.every(x=>x.status==='simulation_only'),true);await post('/api/lab/reservation/hold',{ack:true},409);console.log('Live atomic reservation, repeat hold, withdrawal release and deduplicated communication events verified');
 const stoppedOnboarding=await(await get('/api/lab/onboarding')).json();assert.equal(stoppedOnboarding.withdrawn,true);assert.equal(stoppedOnboarding.ready,false);assert.equal(stoppedOnboarding.realEnrollment,false);assert.equal(stoppedOnboarding.deliveryEnabled,false);assert.deepEqual(stoppedOnboarding.messages.map(x=>x.kind),['application_received','withdrawal_received']);assert.ok(stoppedOnboarding.messages.every(x=>x.status==='simulation_only'));console.log('Live study estimate, onboarding status, withdrawal stop and preview-only communications verified');
+const progress=await(await get('/api/lab/progress')).json();assert.equal(progress.state,'withdrawn');assert.equal(progress.nextAction.responsible,'Nessuno');assert.equal(progress.commercialEnrollmentEnabled,false);
   console.log('Live candidate lab: complete orientation, explicit test request, stable reference, immutable choices, session isolation and withdrawal verified');
   await post('/api/complete',{},409);
   for(const n of [1,24]){const d=await (await post('/api/lab/draft',{n})).json();assert.equal(d.sha,createHash('sha256').update(d.text).digest('hex'));const a=await (await post('/api/lab/accept',{sha:d.sha,ack:true,specific:true})).json();assert.equal(a.test,true);assert.equal(a.identityVerified,false);if(n===24){
@@ -108,5 +113,27 @@ const stoppedOnboarding=await(await get('/api/lab/onboarding')).json();assert.eq
     console.log('Live P3 accepted synthetic contract, canonical PDF, rejection, receipt, simulated confirmation, idempotence and session isolation verified');
   }}
   console.log('Live synthetic funnel, persistence and contract lab checked');
+  const caseApi='/api/lab/case/',payApi='/api/lab/payment/';
+  const draftInput={party:'consumer',n:7,firstMonth:'2027-12'};
+  await post(caseApi+'draft',{...draftInput,name:'not-allowed'},400);
+  const individual=await(await post(caseApi+'draft',draftInput)).json();assert.equal(individual.version,'LAB-2');assert.equal(individual.party,'consumer');assert.equal(individual.identityVerified,false);assert.equal(individual.acceptedAt,null);assert.equal(individual.sha,createHash('sha256').update(individual.text).digest('hex'));assert.equal(individual.plan.installments[0].dueDate,'2027-12-05');assert.equal(individual.plan.installments.at(-1).dueDate,'2028-06-05');assert.equal(individual.plan.installments.reduce((s,x)=>s+x.amountCents,0),450000);
+  const second=await(await post(caseApi+'draft',{...draftInput,party:'professional'})).json();assert.notEqual(second.sha,individual.sha);assert.equal(second.party,'professional');
+  const sameIndividual=await(await post(caseApi+'draft',draftInput)).json();assert.equal(sameIndividual.sha,individual.sha);assert.equal(sameIndividual.createdAt,individual.createdAt);
+  const sha=individual.sha;
+  assert.equal((await(await get(caseApi+'list')).json()).rows.length,2);
+  assert.equal((await(await get(caseApi+'status?sha='+sha)).json()).text,individual.text);
+  await post(caseApi+'copy',{sha,ack:true},404);
+  await post(caseApi+'accept',{sha,simulation:true,terms:true,privacy:false},400);
+  await post(payApi+'create',{sha},409);
+  const acceptedIndividual=await(await post(caseApi+'accept',{sha,simulation:true,terms:true,privacy:true})).json();assert.ok(acceptedIndividual.acceptedAt);assert.deepEqual(acceptedIndividual.declarations,{simulation:true,terms:true,privacy:true});
+  assert.equal((await(await post(caseApi+'accept',{sha,simulation:true,terms:true,privacy:true})).json()).acceptedAt,acceptedIndividual.acceptedAt);
+  const pc=await(await post(payApi+'create',{sha})).json();assert.equal(pc.schedule[0].dueDate,'2027-12-05');assert.equal(pc.schedule.at(-1).dueDate,'2028-06-05');assert.equal(pc.realPayment,false);
+  await post(caseApi+'copy',{sha,ack:false},400);await post(caseApi+'copy',{sha,ack:true},403,false);
+  const copy=await(await post(caseApi+'copy',{sha,ack:true})).json();assert.equal(copy.reference,pc.reference);assert.equal(copy.initialCents,49700);assert.equal(copy.realPayment,false);assert.match(copy.text,/NON EFFETTUARE PAGAMENTI/);
+  const receipt=await(await get(payApi+'fixture?sha='+sha)).arrayBuffer();const uploaded=await fetch(origin+payApi+'receipt?sha='+sha,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/pdf'},body:receipt,signal:AbortSignal.timeout(15000)});assert.equal(uploaded.status,200);assert.equal((await uploaded.json()).status,'receipt_received');
+  const paid=await(await post(payApi+'simulate',{sha,confirm:true})).json();assert.equal(paid.status,'simulated_confirmed');assert.equal(paid.realEnrollment,false);
+  const restored=await(await get(caseApi+'status?sha='+sha)).json();assert.equal(restored.payment.status,'simulated_confirmed');
+  const own=cookie;cookie='';try{const other=await post('/api/start',{});cookie=other.headers.get('set-cookie').split(';')[0];assert.equal((await(await get(caseApi+'list')).json()).rows.length,0);await post(caseApi+'copy',{sha,ack:true},404);const blocked=await fetch(origin+caseApi+'status?sha='+sha,{headers:{Cookie:cookie},cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(blocked.status,404);}finally{if(cookie)await post('/api/delete',{});cookie=own;}
+  console.log('Live individual consumer/professional snapshots, exact agreed test schedule, resume, separate declarations, authorized synthetic copy, payment fixture and isolation verified');
 }finally{if(cookie)await post('/api/delete',{});}
 console.log('Live staging smoke verified; commercial gate remains closed.');
