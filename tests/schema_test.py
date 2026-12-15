@@ -234,4 +234,19 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("INSERT INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,consent_revision,available_at) VALUES(?,'voluntary:1:welcome','welcome','voluntary',1,unixepoch())",(s,))
 
+    def test_archive_role_and_immutable_audit(self):
+        db = self.db if hasattr(self, 'db') else self.conn
+        db.execute("INSERT INTO hqse_lab_archive_grants(id,token_hash,expires_at) VALUES('qa-archive',?,unixepoch()+600)", ('a'*64,))
+        db.execute("INSERT INTO hqse_lab_archive_audit(grant_id,kind,reference) VALUES('qa-archive','list',NULL)")
+        ref = 'HQSE-TEST-' + 'A'*24
+        db.execute("INSERT INTO hqse_lab_archive_audit(grant_id,kind,reference) VALUES('qa-archive','case',?)",(ref,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("UPDATE hqse_lab_archive_audit SET kind='receipt' WHERE grant_id='qa-archive'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("DELETE FROM hqse_lab_archive_audit WHERE grant_id='qa-archive'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO hqse_lab_archive_grants(id,token_hash,role,expires_at) VALUES('qa-bad',?,'viewer',unixepoch()+600)",('b'*64,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO hqse_lab_archive_audit(grant_id,kind,reference) VALUES('qa-archive','receipt','invalid')")
+
 if __name__=='__main__': unittest.main(verbosity=2)
