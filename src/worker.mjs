@@ -1364,7 +1364,7 @@ async function hyperdriveFetch(r,e,ctx){
  if(r.method==="GET"&&p==="/masterclass-registration.js")return new Response("("+mcRegistrationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
  const bounded=await boundedMutation(r,e);if(bounded.response)return bounded.response;
  const res=await readerReleaseFetch(bounded.request,e,ctx);if(!res.ok||r.method!=="GET")return res;
- if(p==="/health")return json({...await res.json(),version:"0.29.0-cascade",releaseId:"hqse-029-cascade-20261215-d",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
+ if(p==="/health")return json({...await res.json(),version:"0.29.0-cascade",releaseId:"hqse-029-cascade-20261215-e",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
  if(p==="/masterclass")return html((await res.text()).replace("</main>",MC_REG_SECTION+'</main><script src="/masterclass-registration.js" defer></script>'));
  return res;
  }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
@@ -1514,5 +1514,38 @@ async function cascadeFetch(r,e,ctx){
  }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
 }
 export {adminSessionToken,adminSessionCookie,adminAccess,adminSessionView,cascadeBoundary,ADMIN_SESSION_TTL};
-export default {fetch:cascadeFetch,scheduled:integratedSafetyScheduled};
+// Informational audience variants reuse the existing landing and orientation flow.
+const LANDING_AUDIENCES=Object.freeze([["diplomati-tecnici","Diplomati tecnici","Ingresso con verifica del titolo e dell'esperienza","Mappa dei requisiti, scelta graduale, nessuna abilitazione automatica"],["neolaureati-e-laureati","Neolaureati e laureati","Collegare studio e attività applicative","Casi guidati, verifica delle competenze e dei requisiti"],["dipendenti-e-stagionali","Dipendenti e lavoratori stagionali","Compatibilità con orari e vincoli di ruolo","Stima ore/settimana, pianificazione realistica, niente promessa di secondo reddito"],["consulenti-e-professionisti","Consulenti e liberi professionisti","Confini degli incarichi, aggiornamento, strumenti","Perimetro servizio, responsabilità, eventuali accordi separati"],["operatori-hse","Operatori HSE","Integrare competenze e capire requisiti distinti","Mappa di competenze, ruoli e percorsi"],["formatori","Formatori","Progettare lezioni e verifiche","Esercitazioni, didattica, requisiti del formatore"],["imprenditori","Imprenditori","Comprendere i bisogni aziendali","Quadro delle responsabilità e domande da porre ai professionisti"],["persone-in-transizione","Persone in transizione","Ridurre incertezza prima di investire","Orientamento senza obbligo di candidatura, alternative e tempi"]].map(row=>Object.freeze(row)));
+function audienceSelector(selected){
+ const links=LANDING_AUDIENCES.map(([slug,label])=>'<li><a class="linkbutton alt" href="/per/'+slug+'"'+(selected===slug?' aria-current="page"':'')+'>'+escP2(label)+'</a></li>').join("");
+ const label=LANDING_AUDIENCES.find(row=>row[0]===selected)?.[1];
+ return '<details class="card" id="punti-di-partenza"><summary style="cursor:pointer;font-weight:700;min-height:44px">Il tuo punto di partenza'+(label?': '+escP2(label):'')+'</summary><nav aria-label="Punti di partenza per l’orientamento"><ul class="grid" style="list-style:none;padding:0;margin:12px 0">'+links+'</ul><p><a href="/"'+(!selected?' aria-current="page"':'')+'>Vista generale</a></p></nav></details>';
+}
+function audienceLandingPage(page,audience){
+ if(audience){
+  const [,label,need,approach]=audience;
+  page=page.replace(/<title>[^<]*<\/title>/,'<title>HQSE FREEDOM 300 | '+escP2(label)+'</title>')
+   .replace(/<h1>[\s\S]*?<\/h1><p>[\s\S]*?<\/p>/,'<h1>'+escP2(label)+'</h1><p>'+escP2(need)+'</p><p class="muted">'+escP2(approach)+'</p>');
+ }
+ return page.replace('</header>','</header>'+audienceSelector(audience?.[0]));
+}
+async function audienceLandingFetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ if(p==='/per'||p.startsWith('/per/')){
+  if(r.method!=='GET')return json({error:'Metodo non consentito'},405,{Allow:'GET'});
+  const audience=LANDING_AUDIENCES.find(row=>p==='/per/'+row[0]);
+  if(!audience)return json({error:'Pagina non disponibile'},404);
+  if(u.search.length>2048)return json({error:'Indirizzo troppo lungo'},414);
+  const keys=[...u.searchParams.keys()],utm=['utm_source','utm_medium','utm_campaign','utm_content','utm_term'];
+  if(new Set(keys).size!==keys.length||keys.some(key=>!utm.includes(key))||[...u.searchParams.values()].some(value=>!/^[\p{L}\p{N}_.~ -]{0,160}$/u.test(value)))return json({error:'Parametri non consentiti'},400);
+  // Campaign tags are accepted but never reflected, persisted or used as identity.
+  u.pathname='/';u.search='';
+  const response=await cascadeFetch(new Request(u,r),e,ctx);
+  return response.ok?html(audienceLandingPage(await response.text(),audience)):response;
+ }
+ const response=await cascadeFetch(r,e,ctx);
+ if(r.method==='GET'&&p==='/'&&response.ok)return html(audienceLandingPage(await response.text()));
+ return response;
+}
+export default {fetch:audienceLandingFetch,scheduled:integratedSafetyScheduled};
 

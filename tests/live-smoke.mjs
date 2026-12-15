@@ -86,6 +86,16 @@ const orient=await (await get('/orientamento')).text();assert.equal((orient.matc
 console.log('Live P2 catalog: 7/7 courses, 300 hours, 100/100 FAQ, version '+health.version);
 let factory=await (await get('/factory-health')).json();assert.equal(factory.commercialEnrollmentEnabled,false);assert.equal(factory.tasks.reduce((s,x)=>s+x.n,0),130);
 const home=await (await get('/')).text();verifyPublicCopy(home,'live home');assert.match(home,/Scegli il tuo prossimo passo/);assert.match(home,/href="\/candidatura"/);assert.match(home,/tappe tecniche raggiunte/);assert.match(home,/Non sono usati per marketing/);await get('/laboratorio');assert.equal((await (await get('/manifest.json')).json()).display,'standalone');
+const audienceLandingCases=[["diplomati-tecnici","Diplomati tecnici"],["neolaureati-e-laureati","Neolaureati e laureati"],["dipendenti-e-stagionali","Dipendenti e lavoratori stagionali"],["consulenti-e-professionisti","Consulenti e liberi professionisti"],["operatori-hse","Operatori HSE"],["formatori","Formatori"],["imprenditori","Imprenditori"],["persone-in-transizione","Persone in transizione"]];
+assert.match(home,/<details class="card" id="punti-di-partenza">/);
+for(const [slug,label] of audienceLandingCases){
+ const page=await(await get('/per/'+slug+'?utm_source=ci&utm_medium=verification')).text();
+ verifyPublicCopy(page,'live audience '+slug);
+ assert.ok(page.includes('<h1>'+label+'</h1>'));assert.ok(page.includes('href="/per/'+slug+'" aria-current="page"'));
+ assert.match(page,/href="\/orientamento"/);assert.match(page,/Nessuna iscrizione, firma o riscossione/);
+ assert.doesNotMatch(page,/<form\b|utm_source=|utm_medium=/);
+}
+console.log('Live eight informational audience landings, shared orientation CTA, closed commercial gate and non-reflected campaign tags verified');
 const app=await (await get('/app.js')).text();verifyPublicCopy(app,'live customer script');verifyPublicCopy(orient,'live catalogue');verifyPublicCopy(JSON.stringify(closer),'live question bank');new Script(app);new Script(await (await get('/lab.js')).text());new Script(await (await get('/sw.js')).text());
 const questions=JSON.parse(app.match(/^\s*const Q=(\[.*?\]);/s)[1]);assert.equal(questions.length,10);
 await post('/api/start',{},403,false);

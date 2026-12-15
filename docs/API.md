@@ -123,6 +123,28 @@ revenue, costs or margins. The admin pages are `/admin`, `/admin/candidature` an
 | 431 | Cookie header exceeds the permitted limit |
 | 503 | Dependency temporarily unavailable; no success is claimed |
 
+## Informational audience landing pages
+
+`GET /per/{slug}` reuses the existing landing and orientation client with the
+approved audience introduction. The compact native selector is available on the
+general landing and on each variant. The eight allowed slugs are:
+
+- `diplomati-tecnici`
+- `neolaureati-e-laureati`
+- `dipendenti-e-stagionali`
+- `consulenti-e-professionisti`
+- `operatori-hse`
+- `formatori`
+- `imprenditori`
+- `persone-in-transizione`
+
+These pages do not access private storage, create a session on navigation, or
+collect identity. The existing programme, price, prerequisites and closed
+commercial gate apply to every audience. Unknown slugs return 404; methods other
+than GET return 405. Standard `utm_source`, `utm_medium`, `utm_campaign`,
+`utm_content` and `utm_term` tags are accepted with bounded values, without
+reflection or persistence. Duplicate or unrecognized parameters return 400.
+
 ## Validation and release
 
 `node --test tests/*.test.mjs` exercises the Worker against the canonical SQLite
