@@ -21,6 +21,7 @@ jobs:
       - run: node --version
       - run: node --check src/worker.mjs
       - run: node scripts/verify.mjs
+      - run: node scripts/verify-public-copy.mjs
       - run: node --test tests/*.test.mjs
       - run: python3 tests/schema_test.py
   live-smoke:
