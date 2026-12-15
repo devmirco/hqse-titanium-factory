@@ -99,4 +99,16 @@ class SchemaTests(unittest.TestCase):
             self.db.execute(sql,('commercial-fixture','HQSE-TEST-'+'B'*24,'orientation','undecided','to_verify','undecided'))
         self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_applications").fetchone()[0],0)
+    def test_dossier_integrity_requires_document_and_valid_grant(self):
+        self.db.execute("INSERT INTO hqse_dossier_install_grants(id,token_hash,expires_at) VALUES('fixture',?,unixepoch()+3600)",('a'*64,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_dossier_integrity(kind,sha,size,parts,grant_id) VALUES('dossier',?,20,1,'fixture')",('b'*64,))
+        self.db.execute("INSERT INTO documents(kind,sha,size) VALUES('dossier',?,20)",('b'*64,))
+        self.db.execute("INSERT INTO document_chunks(kind,part,bytes) VALUES('dossier',0,?)",(b'x'*20,))
+        self.db.execute("UPDATE hqse_dossier_install_grants SET used_at=unixepoch() WHERE id='fixture'")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_dossier_install_grants WHERE id='fixture' AND used_at IS NULL AND revoked_at IS NULL AND expires_at>unixepoch()").fetchone()[0],0)
+        self.db.execute("INSERT INTO hqse_dossier_integrity(kind,sha,size,parts,grant_id) VALUES('dossier',?,20,1,'fixture')",('b'*64,))
+        self.db.execute("DELETE FROM documents WHERE kind='dossier'")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_dossier_integrity").fetchone()[0],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM document_chunks").fetchone()[0],0)
 if __name__=='__main__': unittest.main(verbosity=2)

@@ -31,6 +31,10 @@ role TEXT NOT NULL DEFAULT 'viewer' CHECK(role='viewer'),
 created INTEGER NOT NULL DEFAULT (unixepoch()), expires_at INTEGER NOT NULL,
 revoked_at INTEGER, CHECK(expires_at>created));
 
+CREATE TABLE hqse_dossier_install_grants(id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE CHECK(length(token_hash)=64),created INTEGER NOT NULL DEFAULT (unixepoch()),expires_at INTEGER NOT NULL,used_at INTEGER,revoked_at INTEGER,CHECK(expires_at>created));
+
+CREATE TABLE hqse_dossier_integrity(kind TEXT PRIMARY KEY REFERENCES documents(kind) ON DELETE CASCADE CHECK(kind='dossier'),sha TEXT NOT NULL CHECK(length(sha)=64),size INTEGER NOT NULL CHECK(size>0),parts INTEGER NOT NULL CHECK(parts>0),verified TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,grant_id TEXT NOT NULL REFERENCES hqse_dossier_install_grants(id));
+
 CREATE TABLE hqse_drive_move_log (run_id TEXT NOT NULL,file_id TEXT NOT NULL,name TEXT NOT NULL,old_parent TEXT NOT NULL,new_parent TEXT NOT NULL,sha TEXT,size TEXT,reason TEXT NOT NULL,status TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(run_id,file_id));
 
 CREATE TABLE hqse_factory_config(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated TEXT DEFAULT CURRENT_TIMESTAMP);

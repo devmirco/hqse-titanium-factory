@@ -16,7 +16,7 @@ const EXPECTED={dossier:{sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const completeQ=a=>Q.every(q=>q[2].includes(a[q[0]]));
 async function getSession(r,db){let id=cookie(r);return id?await db.prepare("SELECT * FROM sessions WHERE id=? AND test=1 AND updated >= datetime('now','-7 days')").bind(id).first():null}
 async function reviewed(db,id){return await db.prepare("SELECT dossier_served,privacy_ack FROM document_review WHERE session_id=?").bind(id).first()}
-async function documentStatus(db){let r=await db.prepare("SELECT kind,sha,size FROM documents").all();let out={dossier:false,offer:false};for(let row of r.results)if(EXPECTED[row.kind]&&row.sha===EXPECTED[row.kind].sha&&row.size===EXPECTED[row.kind].size)out[row.kind]=true;return out}
+async function documentStatus(db){let r=await db.prepare("SELECT d.kind,d.sha,d.size,i.sha AS verified_sha,i.size AS verified_size,i.parts AS verified_parts FROM documents d LEFT JOIN hqse_dossier_integrity i ON i.kind=d.kind").all();let out={dossier:false,offer:false};for(let row of r.results)if(row.kind==="dossier"&&row.sha===EXPECTED.dossier.sha&&row.size===EXPECTED.dossier.size&&row.verified_sha===row.sha&&row.verified_size===row.size&&row.verified_parts===Math.ceil(row.size/262144))out.dossier=true;return out}
 function offerFor(a,available,capacity){
 const goals={"Seconda professione":["Una seconda professione da costruire","Sviluppare gradualmente servizi complementari compatibili con il lavoro attuale e i requisiti professionali."],"Carriera dipendente":["Competenze per crescere in azienda","Integrare competenze tecniche e organizzative utili in ruoli aziendali di prevenzione e gestione."],"Consulenza":["Una direzione verso la consulenza","Progettare servizi delimitati, preventivi, processi e relazioni professionali nel rispetto dei requisiti."],"Docenza":["La tua direzione formativa","Valutare i requisiti dei formatori e progettare lezioni, quiz ed esercitazioni."],"Specializzazione":["La tua specializzazione professionale","Consolidare le competenze e individuare gli incarichi coerenti con il tuo profilo."]};
 const focus={"RSPP":"RSPP A+B+C, con verifica dei prerequisiti e delle eventuali specializzazioni settoriali.","HSE":"HSE Management e strumenti di organizzazione, con verifica dei requisiti di esperienza.","Cantieri":"CSP/CSE, subordinatamente ai titoli e all’esperienza previsti.","SSL":"Docenza SSL, progettazione didattica e verifica dei requisiti del formatore.","HACCP":"Docenza HACCP, procedure e requisiti regionali pertinenti.","Tutti":"I sette percorsi integrati e una verifica individuale dei requisiti."};
@@ -424,4 +424,90 @@ async function candidateReleaseFetch(r,e,ctx){
   return res;
  }catch(err){return json({error:"Operazione di collaudo non riuscita"},500)}
 }
-export default {fetch:candidateReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+function dossierSetupPage(){
+ return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Installazione riservata</title><style>*{box-sizing:border-box}body{margin:0;color:#14243a;background:#f8f9fd;font:17px/1.6 system-ui,sans-serif}main{max-width:760px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section{background:white;border:1px solid #dfe4ef;border-radius:18px;padding:20px;margin:12px 0}label{display:block;font-weight:650;margin:15px 0 6px}input[type=password],input[type=file]{font:inherit;width:100%;padding:12px;border:1px solid #8994ac;border-radius:10px}button{background:#5940aa;color:#fff;border:0;border-radius:10px;font:inherit;font-weight:650;min-height:44px;padding:12px 16px;cursor:pointer;margin:12px 0}button:disabled{opacity:.55;cursor:not-allowed}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}a{color:#4530a0}progress{width:100%}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300</p><h1>Installazione riservata del dossier</h1><p class="notice">Accesso tecnico autorizzato. Il file originale viene accettato soltanto se dimensione e impronta SHA-256 coincidono. Nessun altro documento viene caricato. Nessuna iscrizione o riscossione viene attivata.</p><section><form id="setupForm"><label for="token">Chiave monouso di installazione</label><input id="token" type="password" maxlength="64" autocomplete="off" spellcheck="false" required><label for="dossier">PDF originale (79 pagine)</label><input id="dossier" type="file" accept="application/pdf,.pdf" required><label><input type="checkbox" id="approve" required> Autorizzo la consultazione del dossier originale nell'ambiente di collaudo dopo la verifica di integrità.</label><button id="submit" type="submit">Verifica e installa</button><progress id="progress" hidden aria-label="Installazione in corso"></progress></form><p id="status" role="status" aria-live="polite"></p></section><p><a href="/admin">Torna al pannello amministrativo</a></p></main><script src="/setup.js" defer></script></body></html>`;
+}
+function dossierSetupClient(){
+ const $=id=>document.getElementById(id);
+ const status=t=>$("status").textContent=t;
+ let busy=false;
+ $("setupForm").onsubmit=async ev=>{
+  ev.preventDefault();if(busy)return;
+  const token=$("token").value.trim(),file=$("dossier").files[0];
+  if(!/^[a-f0-9]{64}$/.test(token)||!file||!$("approve").checked){status("Completa la chiave, il file e la conferma.");return;}
+  if(file.size!==4095299){status("La dimensione non corrisponde al PDF originale.");return;}
+  busy=true;$("submit").disabled=true;$("progress").hidden=false;$("token").value="";
+  try{
+   status("Verifica locale dell’impronta digitale…");
+   const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer()))).map(n=>n.toString(16).padStart(2,"0")).join("");
+   if(sha!==DOSSIER_EXPECTED_SHA)throw Error("Il file selezionato non è l’originale autorizzato.");
+   status("Trasferimento riservato e verifica del database…");
+   const r=await fetch("/api/document-upload/dossier",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/pdf","X-HQSE-Review-Approval":"1"},body:file,cache:"no-store",credentials:"same-origin",redirect:"error"});
+   const j=await r.json();if(!r.ok||!j.verified||j.size!==file.size||j.sha!==sha)throw Error(j.error||"Verifica finale non riuscita.");
+   $("dossier").value="";$("approve").checked=false;
+   status("Installazione riuscita. Originale verificato nel database. Consulta il dossier dopo l’orientamento.");
+  }catch(err){status(err.message||"Installazione non riuscita.");}finally{busy=false;$("submit").disabled=false;$("progress").hidden=true;}
+ };
+}
+async function dossierReadStored(db,expected){
+ const rows=await db.prepare("SELECT part,bytes FROM document_chunks WHERE kind='dossier' ORDER BY part").all();
+ const parts=rows.results||[],count=Math.ceil(expected.size/262144);
+ if(parts.length!==count)throw Error("Incomplete stored document");
+ const bytes=new Uint8Array(expected.size);let offset=0;
+ for(let i=0;i<parts.length;i++){
+  const row=parts[i],part=new Uint8Array(row.bytes),len=Math.min(262144,expected.size-offset);
+  if(row.part!==i||part.length!==len)throw Error("Invalid stored chunk");
+  bytes.set(part,offset);offset+=len;
+ }
+ if(offset!==expected.size||await hashHex(bytes)!==expected.sha)throw Error("Stored integrity mismatch");
+ return count;
+}
+async function storeCanonicalDossier(db,bytes,expected,grantId){
+ if(bytes.length!==expected.size||await hashHex(bytes)!==expected.sha)throw Error("Original integrity mismatch");
+ const statements=[db.prepare("INSERT INTO documents(kind,sha,size) SELECT 'dossier',?,? WHERE EXISTS(SELECT 1 FROM hqse_dossier_install_grants WHERE id=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>unixepoch())").bind(expected.sha,expected.size,grantId)];
+ for(let i=0,n=0;i<bytes.length;i+=262144,n++){
+  const part=bytes.slice(i,i+262144);
+  statements.push(db.prepare("INSERT INTO document_chunks(kind,part,bytes) VALUES('dossier',?,?)").bind(n,part.buffer));
+ }
+ statements.push(db.prepare("UPDATE hqse_dossier_install_grants SET used_at=unixepoch() WHERE id=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>unixepoch()").bind(grantId));
+ const batch=await db.batch(statements);
+ if(batch.length!==statements.length||batch.some(x=>x.success!==true)||batch[0].meta?.changes!==1||batch[batch.length-1].meta?.changes!==1)throw Error("Install transaction incomplete");
+ const count=await dossierReadStored(db,expected);
+ const verified=await db.prepare("INSERT INTO hqse_dossier_integrity(kind,sha,size,parts,grant_id) SELECT 'dossier',?,?,?,? WHERE EXISTS(SELECT 1 FROM documents WHERE kind='dossier' AND sha=? AND size=?) AND EXISTS(SELECT 1 FROM hqse_dossier_install_grants WHERE id=? AND used_at IS NOT NULL AND revoked_at IS NULL)").bind(expected.sha,expected.size,count,grantId,expected.sha,expected.size,grantId).run();
+ if(!verified.success||verified.meta?.changes!==1)throw Error("Stored verification not recorded");
+ return {ok:true,verified:true,kind:"dossier",sha:expected.sha,size:expected.size,parts:count,commercialEnrollmentEnabled:false};
+}
+async function dossierInstallApi(r,e){
+ const u=new URL(r.url),db=e.DB;
+ if(r.method!=="POST")return json({error:"Metodo non consentito"},405);
+ if(r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ const token=(r.headers.get("Authorization")||"").match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+ if(!token)return json({error:"Chiave di installazione non valida"},403);
+ if(r.headers.get("X-HQSE-Review-Approval")!=="1")return json({error:"Conferma di consultazione in collaudo richiesta"},400);
+ try{
+  const digest=await hashHex(new TextEncoder().encode(token));
+  const grant=await db.prepare("SELECT id,expires_at FROM hqse_dossier_install_grants WHERE token_hash=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>unixepoch()").bind(digest).first();
+  if(!grant||!Number.isSafeInteger(grant.expires_at)||grant.expires_at<=Math.floor(Date.now()/1000))return json({error:"Chiave di installazione scaduta, utilizzata o non valida"},403);
+  const existing=await db.prepare("SELECT kind FROM documents WHERE kind='dossier'").first();
+  if(existing)return json({error:"Il dossier è già presente. Per verifiche o ripristino rivolgersi all'amministrazione."},409);
+  if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/pdf")return json({error:"PDF richiesto"},415);
+  const ex=EXPECTED.dossier,bytes=await labPaymentRead(r,ex.size);
+  if(!bytes)return json({error:"Dimensione non canonica"},413);
+  if(bytes.length!==ex.size||await hashHex(bytes)!==ex.sha)return json({error:"Dimensione o SHA-256 non corrispondenti all'originale"},422);
+  return json(await storeCanonicalDossier(db,bytes,ex,grant.id));
+ }catch(err){return json({error:"Installazione non confermata. Il documento resta indisponibile finché l'integrità non è registrata."},503)}
+}
+async function dossierReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(r.method==="GET"&&p==="/setup-documents")return html(dossierSetupPage());
+ if(r.method==="GET"&&p==="/setup.js")return new Response("const DOSSIER_EXPECTED_SHA="+JSON.stringify(EXPECTED.dossier.sha)+";\n("+dossierSetupClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ if(p==="/api/document-upload/dossier")return await dossierInstallApi(r,e);
+ if(p.startsWith("/api/document-upload/"))return json({error:"Documento non previsto"},404);
+ const res=await candidateReleaseFetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.17.0-turbo",dossierInstaller:"single-use-verified"});
+ return res;
+}
+export {storeCanonicalDossier};
+export default {fetch:dossierReleaseFetch,scheduled:hqseFactoryScheduled};
