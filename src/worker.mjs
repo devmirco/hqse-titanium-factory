@@ -576,4 +576,33 @@ async function crmReviewReleaseFetch(r,e,ctx){
  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.18.1-turbo",syntheticReviewQueue:true});
  return res;
 }
-export default {fetch:crmReviewReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+const PWA_PALETTE=[[252,252,255],[20,36,58],[89,64,170],[255,75,87],[255,155,50],[255,215,64],[34,199,124],[48,184,235],[102,89,245],[190,74,233]];
+const PWA_GLYPHS={"H":["10001","10001","10001","11111","10001","10001","10001"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"S":["01111","10000","10000","01110","00001","00001","11110"],"E":["11111","10000","10000","11110","10000","10000","11111"]};
+const PWA_SERVICE_WORKER="const OFFLINE=\"<!doctype html><html lang=\\\"it\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"viewport\\\" content=\\\"width=device-width,initial-scale=1\\\"><title>HQSE | Connessione assente</title><style>body{margin:0;background:#f8f9fd;color:#14243a;font:18px/1.6 system-ui,sans-serif}main{max-width:620px;margin:12vh auto;padding:24px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}a{display:inline-block;background:#5940aa;color:#fff;border-radius:10px;padding:12px 20px;text-decoration:none;font-weight:650}</style></head><body><main><div class=\\\"rain\\\"></div><p>HQSE FREEDOM 300</p><h1>Connessione non disponibile</h1><p>Ricollegati a Internet per riprendere il percorso. Per proteggere i tuoi dati, questionari, documenti, candidature e operazioni riservate non sono disponibili offline. Nessun invio viene accodato automaticamente.</p><a href=\\\"/\\\">Riprova</a></main></body></html>\";\nconst PUBLIC_NAV=new Set([\"/\",\"/orientamento\",\"/candidatura\"]);\nself.addEventListener(\"install\",event=>event.waitUntil(self.skipWaiting()));\nself.addEventListener(\"activate\",event=>event.waitUntil(self.clients.claim()));\nself.addEventListener(\"fetch\",event=>{\n const r=event.request,u=new URL(r.url);\n if(r.method!==\"GET\"||r.mode!==\"navigate\"||u.origin!==self.location.origin||!PUBLIC_NAV.has(u.pathname))return;\n event.respondWith(fetch(r,{cache:\"no-store\"}).catch(()=>new Response(OFFLINE,{status:503,headers:{\"Content-Type\":\"text/html; charset=utf-8\",\"Cache-Control\":\"no-store\",\"X-Content-Type-Options\":\"nosniff\",\"Content-Security-Policy\":\"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\",\"Referrer-Policy\":\"no-referrer\"}})));\n});\n";
+function pwaCrc(bytes){let crc=0xffffffff;for(const n of bytes){crc^=n;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}return (crc^0xffffffff)>>>0}
+function pwaPngChunk(name,data){const label=new TextEncoder().encode(name),out=new Uint8Array(12+data.length),v=new DataView(out.buffer);v.setUint32(0,data.length);out.set(label,4);out.set(data,8);v.setUint32(8+data.length,pwaCrc(out.subarray(4,8+data.length)));return out}
+async function pwaIcon(size){
+ const grid=new Uint8Array(64*64),scale=size/64;
+ for(let y=10;y<54;y++)for(let x=10;x<54;x++){if(x===10||x===53||y===10||y===53)grid[y*64+x]=2;}
+ for(const [index,ch] of Array.from("HQSE").entries())for(let y=0;y<7;y++)for(let x=0;x<5;x++)if(PWA_GLYPHS[ch][y][x]==="1"){const gx=10+index*11+x*2,gy=23+y*2;for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++)grid[(gy+dy)*64+gx+dx]=1;}
+ const rainbow=[3,4,5,6,7,8,9];for(let y=42;y<45;y++)for(let x=11;x<53;x++)grid[y*64+x]=rainbow[Math.floor((x-11)/6)];
+ const raw=new Uint8Array((size+1)*size);for(let y=0;y<size;y++){const base=y*(size+1)+1;for(let x=0;x<64;x++)raw.fill(grid[Math.floor(y/scale)*64+x],base+x*scale,base+(x+1)*scale);}
+ const compressed=new Uint8Array(await new Response(new Response(raw).body.pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+ const ihdr=new Uint8Array(13),view=new DataView(ihdr.buffer);view.setUint32(0,size);view.setUint32(4,size);ihdr[8]=8;ihdr[9]=3;
+ const chunks=[new Uint8Array([137,80,78,71,13,10,26,10]),pwaPngChunk("IHDR",ihdr),pwaPngChunk("PLTE",new Uint8Array(PWA_PALETTE.flat())),pwaPngChunk("IDAT",compressed),pwaPngChunk("IEND",new Uint8Array())];
+ const out=new Uint8Array(chunks.reduce((n,x)=>n+x.length,0));let off=0;for(const chunk of chunks){out.set(chunk,off);off+=chunk.length;}return out;
+}
+async function pwaReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(r.method==="GET"&&p==="/manifest.json")return new Response(JSON.stringify({id:"/",name:"HQSE FREEDOM 300",short_name:"HQSE",lang:"it",start_url:"/",scope:"/",display:"standalone",background_color:"#f8f9fd",theme_color:"#ffffff",icons:[{src:"/icons/hqse-192.png",sizes:"192x192",type:"image/png",purpose:"any"},{src:"/icons/hqse-512.png",sizes:"512x512",type:"image/png",purpose:"any maskable"}]}),{headers:{...H,"Content-Type":"application/manifest+json; charset=utf-8"}});
+ if(r.method==="GET"&&(p==="/icons/hqse-192.png"||p==="/icons/hqse-512.png")){
+  const image=await pwaIcon(p.includes("192")?192:512);return new Response(image,{headers:{...H,"Cache-Control":"public, max-age=86400","Content-Type":"image/png"}});
+ }
+ if(r.method==="GET"&&p==="/sw.js")return new Response(PWA_SERVICE_WORKER,{headers:{...H,"Content-Type":"application/javascript; charset=utf-8","Service-Worker-Allowed":"/"}});
+ const res=await crmReviewReleaseFetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.19.0-turbo",pwaIconSizes:[192,512],pwaOfflineMode:"public-navigation-only-no-storage"});
+ return res;
+}
+export default {fetch:pwaReleaseFetch,scheduled:hqseFactoryScheduled};
