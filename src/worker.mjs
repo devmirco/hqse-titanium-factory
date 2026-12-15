@@ -344,4 +344,84 @@ async function adminReleaseFetch(r,e,ctx){
  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.15.0-turbo",adminSummary:"read-only",customerEntryPoints:3});
  return res;
 }
-export default {fetch:adminReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+const CANDIDATE_LAB_OPTIONS={"requestKind":[["orientation","Richiedere orientamento"],["future_application","Preparare una futura candidatura"]],"availability":[["under5","Meno di 5 ore/settimana"],["5to10","Da 5 a 10 ore/settimana"],["over10","Più di 10 ore/settimana"],["undecided","Da definire"]],"requirements":[["to_verify","Requisiti da verificare"],["documents_available","Documentazione da esaminare"],["needs_guidance","Ho bisogno di orientamento sui requisiti"]],"contactPreference":[["written","Preferirei un confronto scritto"],["call","Preferirei un colloquio"],["undecided","Da definire"]]};
+function candidateLabPage(){
+ const labels={requestKind:"Obiettivo della richiesta",availability:"Tempo che intendi dedicare",requirements:"Stato dei requisiti",contactPreference:"Modalità di orientamento preferita"};
+ const fields=Object.entries(CANDIDATE_LAB_OPTIONS).map(([k,opts])=>'<label for="'+k+'">'+labels[k]+'</label><select id="'+k+'" name="'+k+'" required><option value="">Seleziona un’opzione</option>'+opts.map(([v,t])=>'<option value="'+v+'">'+t+'</option>').join("")+'</select>').join("");
+ return '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Candidatura di prova</title><style>*{box-sizing:border-box}body{margin:0;color:#14243a;background:#f8f9fd;font:17px/1.6 system-ui,sans-serif}main{max-width:800px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section{background:white;border:1px solid #dfe4ef;border-radius:18px;padding:18px;margin:12px 0}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}label{display:block;font-weight:650;margin:15px 0 6px}select{font:inherit;width:100%;padding:12px;border:1px solid #8994ac;border-radius:10px;background:white}input[type=checkbox]{width:20px;height:20px;vertical-align:middle}button,a.cta{display:inline-block;font:inherit;font-weight:650;background:#5940aa;color:#fff;border:0;border-radius:10px;padding:12px 16px;min-height:44px;text-decoration:none;cursor:pointer;margin:8px 8px 0 0}button:disabled{opacity:.55;cursor:not-allowed}button.alt{background:white;color:#422693;border:1px solid #5940aa}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}dd{margin:0 0 10px}dt{font-weight:650}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300</p><h1>Prepara la tua candidatura</h1><p class="notice"><strong>SOLO COLLAUDO.</strong> Questa richiesta è una simulazione. Non inviare dati personali reali. Non sarà inviata alcuna email, non verrà fissato un appuntamento e non verrà assegnato un posto. La verifica dei requisiti e l’ammissione effettiva restano separate.</p><section id="need" hidden><h2>Completa il tuo orientamento</h2><p>Rispondi prima alle dieci domande. Torna poi a questa pagina nella stessa scheda o nello stesso browser.</p><a class="cta" href="/">Inizia o riprendi il percorso</a></section><section id="prepare" hidden><h2>Le tue preferenze</h2><form id="candidateForm" method="post" action="/candidatura-test">'+fields+'<label><input id="ack" type="checkbox" required> Confermo che sto simulando una richiesta, senza inviare dati reali, sottoscrivere o pagare.</label><button id="submit" type="submit">Registra la candidatura di prova</button></form></section><section id="receipt" hidden><h2 id="receiptTitle">Riepilogo della richiesta</h2><p id="reference"></p><dl id="details"></dl><p id="next"></p><button id="withdraw" class="alt" type="button">Ritira la richiesta di prova</button><button id="download" class="alt" type="button">Scarica il riepilogo di prova</button></section><p id="status" role="status" aria-live="polite">Verifica della sessione…</p><p><a href="/candidatura">Requisiti per candidarsi</a> · <a href="/orientamento">Programma e condizioni</a></p></main><script src="/candidate-lab.js" defer></script></body></html>';
+}
+function candidateLabClient(){
+ const $=id=>document.getElementById(id);
+ let current=null,busy=false;
+ const labels={requestKind:"Obiettivo della richiesta",availability:"Tempo disponibile",requirements:"Stato dei requisiti",contactPreference:"Modalità preferita"};
+ const status=t=>$("status").textContent=t;
+ const hide=()=>{for(const id of ["need","prepare","receipt"])$(id).hidden=true};
+ async function api(action,body){const r=await fetch("/api/lab/application/"+action,{method:body===undefined?"GET":"POST",headers:body===undefined?{}:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:"same-origin",redirect:"error"});if(r.status===401){hide();$("need").hidden=false;status("È necessario completare l’orientamento di prova.");return null}const j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non riuscita");return j}
+ const name=(key,v)=>CANDIDATE_LAB_OPTIONS[key]?.find(x=>x[0]===v)?.[1]||"Non definito";
+ function render(j){if(!j)return;hide();current=j.application||null;if(current){$("receipt").hidden=false;$("receiptTitle").textContent=current.status==="withdrawn_test"?"Richiesta di prova ritirata":"Richiesta di prova registrata";$("reference").textContent="Riferimento: "+current.reference;$("details").replaceChildren();for(const [k,l] of Object.entries(labels)){const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=l;dd.textContent=name(k,current[k]);$("details").append(dt,dd)}$("next").textContent=current.status==="withdrawn_test"?"La richiesta è chiusa. Puoi cancellare la sessione dal percorso principale.":"La futura candidatura richiede verifica individuale dei requisiti, dossier, condizioni definitive e apertura autorizzata. Questa simulazione non produce un’ammissione.";$("withdraw").hidden=current.status==="withdrawn_test";status("Riepilogo disponibile.");}else if(j.orientationComplete){$("prepare").hidden=false;status("Scegli esclusivamente preferenze di prova.");}else{$("need").hidden=false;status("Completa prima l’orientamento.");}}
+ async function run(fn){if(busy)return;busy=true;$("submit").disabled=true;$("withdraw").disabled=true;try{await fn()}catch(err){status(err.message)}finally{busy=false;$("submit").disabled=false;$("withdraw").disabled=false}}
+ $("candidateForm").onsubmit=e=>{e.preventDefault();void run(async()=>{if(!$("ack").checked)throw Error("Conferma la simulazione.");const data=Object.fromEntries(Object.keys(labels).map(k=>[k,$(k).value]));render(await api("submit",{...data,ack:true}));})};
+ $("withdraw").onclick=()=>{if(confirm("Ritirare definitivamente la candidatura di prova?"))void run(async()=>render(await api("withdraw",{ack:true})))};
+ $("download").onclick=()=>{if(!current)return;const data=["HQSE FREEDOM 300 - RIEPILOGO DI PROVA","Nessuna candidatura reale, ammissione o pagamento.","Riferimento: "+current.reference,"Stato: "+(current.status==="withdrawn_test"?"Ritirata":"Registrata"),...Object.entries(labels).map(([k,l])=>l+": "+name(k,current[k]))].join("\n");const a=document.createElement("a"),url=URL.createObjectURL(new Blob([data],{type:"text/plain;charset=utf-8"}));a.href=url;a.download="HQSE-riepilogo-di-prova.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+ void run(async()=>render(await api("status")));
+}
+function candidateLabView(row){
+ return row?{reference:row.reference,requestKind:row.request_kind,availability:row.availability,requirements:row.requirements,contactPreference:row.contact_preference,status:row.status,created:row.created,withdrawn:row.withdrawn||null}:null;
+}
+async function candidateLabRow(db,id){
+ return await db.prepare("SELECT reference,request_kind,availability,requirements,contact_preference,status,created,withdrawn FROM hqse_lab_applications WHERE session_id=?").bind(id).first();
+}
+async function candidateLabApi(r,e){
+ const u=new URL(r.url),action=u.pathname.split("/").pop(),db=e.DB;
+ if(!["status","submit","withdraw"].includes(action))return json({error:"Percorso non disponibile"},404);
+ if(r.method!==(action==="status"?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(u.search)return json({error:"Parametri non consentiti"},400);
+ if(action!=="status"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ const complete=completeQ(JSON.parse(s.answers));
+ const view=async()=>json({test:true,realApplication:false,commercialEnrollmentEnabled:false,orientationComplete:complete,application:candidateLabView(await candidateLabRow(db,s.id))});
+ if(action==="status")return await view();
+ if(!(r.headers.get("Content-Type")||"").toLowerCase().startsWith("application/json"))return json({error:"JSON richiesto"},415);
+ const bytes=await labPaymentRead(r,512);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+ let b;try{b=JSON.parse(new TextDecoder().decode(bytes))}catch{return json({error:"Dati non validi"},400)}
+ if(!b||typeof b!=="object"||Array.isArray(b)||b.ack!==true)return json({error:"Conferma esplicita di prova richiesta"},400);
+ const fields=Object.keys(CANDIDATE_LAB_OPTIONS);
+ if(action==="withdraw"){
+  if(Object.keys(b).length!==1)return json({error:"Campi non consentiti"},400);
+  const old=await candidateLabRow(db,s.id);if(!old)return json({error:"Richiesta di prova non trovata"},404);
+  if(old.status==="submitted_test")await db.prepare("UPDATE hqse_lab_applications SET status='withdrawn_test',withdrawn=CURRENT_TIMESTAMP WHERE session_id=? AND status='submitted_test'").bind(s.id).run();
+  return await view();
+ }
+ if(Object.keys(b).length!==fields.length+1||!fields.every(k=>typeof b[k]==="string"&&CANDIDATE_LAB_OPTIONS[k].some(x=>x[0]===b[k])))return json({error:"Usa solo le opzioni di prova proposte"},400);
+ if(!complete)return json({error:"Completa prima le dieci domande"},409);
+ const reference="HQSE-TEST-"+(await hashHex(new TextEncoder().encode("candidate-lab:"+s.id))).slice(0,24).toUpperCase();
+ await db.prepare("INSERT OR IGNORE INTO hqse_lab_applications(session_id,reference,request_kind,availability,requirements,contact_preference) SELECT id,?,?,?,?,? FROM sessions WHERE id=? AND test=1 AND updated >= datetime('now','-7 days') AND answers=?").bind(reference,b.requestKind,b.availability,b.requirements,b.contactPreference,s.id,s.answers).run();
+ const row=await candidateLabRow(db,s.id);
+ if(!row)return json({error:"Sessione modificata: riprendi il percorso"},409);
+ if(row.status!=="submitted_test"||row.reference!==reference||row.request_kind!==b.requestKind||row.availability!==b.availability||row.requirements!==b.requirements||row.contact_preference!==b.contactPreference)return json({error:"La richiesta di prova esistente non può essere modificata o riaperta"},409);
+ return await view();
+}
+async function candidateLabAdminSummary(r,e){
+ const res=await adminSummaryApi(r,e);if(!res.ok)return res;
+ try{const j=await res.json();const count=await e.DB.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(a.status='submitted_test'),0) AS submitted,COALESCE(SUM(a.status='withdrawn_test'),0) AS withdrawn FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE s.test=1").first();if(!count||!["total","submitted","withdrawn"].every(k=>Number.isSafeInteger(count[k])&&count[k]>=0)||count.total!==count.submitted+count.withdrawn)throw Error("Invalid counts");return json({...j,applicationTests:{total:count.total,submitted:count.submitted,withdrawn:count.withdrawn}})}catch(err){return json({error:"Riepilogo non disponibile"},503)}
+}
+async function candidateReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ try{
+  if(r.method==="GET"&&p==="/candidatura-test")return html(candidateLabPage());
+  if(r.method==="GET"&&p==="/candidate-lab.js")return new Response("const CANDIDATE_LAB_OPTIONS="+JSON.stringify(CANDIDATE_LAB_OPTIONS)+";\n("+candidateLabClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+  if(p.startsWith("/api/lab/application/"))return await candidateLabApi(r,e);
+  if(p==="/api/admin/summary")return await candidateLabAdminSummary(r,e);
+  if(r.method==="GET"&&p==="/admin-view.js"){
+   const js=adminSummaryClient.toString().replace('["Sessioni di collaudo",j.metrics.test.sessions]','["Sessioni di collaudo",j.metrics.test.sessions],["Richieste di prova attive",j.applicationTests.submitted],["Richieste di prova ritirate",j.applicationTests.withdrawn]');
+   return new Response("("+js+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+  }
+  const res=await adminReleaseFetch(r,e,ctx);
+  if(res.ok&&r.method==="GET"&&p==="/candidatura")return html((await res.text()).replace("</main>",'<article><h2>Prova il percorso di candidatura</h2><p>Se hai completato le dieci domande, puoi verificare il flusso di prova senza dati reali, senza inviare comunicazioni e senza assumere impegni.</p><a class="cta" href="/candidatura-test">Apri la candidatura di prova</a></article></main>'));
+  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.16.0-turbo",syntheticApplicationLab:true});
+  return res;
+ }catch(err){return json({error:"Operazione di collaudo non riuscita"},500)}
+}
+export default {fetch:candidateReleaseFetch,scheduled:hqseFactoryScheduled};

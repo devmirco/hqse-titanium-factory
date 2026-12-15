@@ -47,6 +47,18 @@ kind TEXT NOT NULL CHECK(kind IN ('profile_generated','offer_preview_generated')
 created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 PRIMARY KEY(session_id,kind));
 
+CREATE TABLE hqse_lab_applications(
+session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+reference TEXT NOT NULL UNIQUE CHECK(length(reference)=34 AND substr(reference,1,10)='HQSE-TEST-'),
+request_kind TEXT NOT NULL CHECK(request_kind IN ('orientation','future_application')),
+availability TEXT NOT NULL CHECK(availability IN ('under5','5to10','over10','undecided')),
+requirements TEXT NOT NULL CHECK(requirements IN ('to_verify','documents_available','needs_guidance')),
+contact_preference TEXT NOT NULL CHECK(contact_preference IN ('written','call','undecided')),
+status TEXT NOT NULL DEFAULT 'submitted_test' CHECK(status IN ('submitted_test','withdrawn_test')),
+created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+withdrawn TEXT,
+CHECK((status='submitted_test' AND withdrawn IS NULL) OR (status='withdrawn_test' AND withdrawn IS NOT NULL)));
+
 CREATE TABLE hqse_lab_payment_cases(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,installments INTEGER NOT NULL CHECK(installments BETWEEN 1 AND 24),status TEXT NOT NULL DEFAULT 'created' CHECK(status IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,simulated TEXT,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES lab_contracts(session_id,sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_lab_payment_events(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha,kind),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
@@ -72,6 +84,12 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTA
 CREATE INDEX hqse_admin_view_audit_grant ON hqse_admin_view_audit(grant_id,created);
 
 CREATE TRIGGER capacity_guard BEFORE INSERT ON enrollments BEGIN SELECT CASE WHEN (SELECT active FROM cohorts WHERE id=1)!=1 OR (SELECT closes FROM cohorts WHERE id=1) IS NULL OR datetime((SELECT closes FROM cohorts WHERE id=1))<=datetime('now') OR (SELECT COUNT(*) FROM enrollments)>=(SELECT capacity FROM cohorts WHERE id=1) THEN RAISE(ABORT,'Cohort unavailable') END; END;
+
+CREATE TRIGGER hqse_lab_application_no_reopen BEFORE UPDATE ON hqse_lab_applications WHEN NEW.session_id<>OLD.session_id OR NEW.reference<>OLD.reference OR NEW.request_kind<>OLD.request_kind OR NEW.availability<>OLD.availability OR NEW.requirements<>OLD.requirements OR NEW.contact_preference<>OLD.contact_preference OR NEW.created<>OLD.created OR OLD.status<>'submitted_test' OR NEW.status<>'withdrawn_test' OR NEW.withdrawn IS NULL BEGIN SELECT RAISE(ABORT,'Invalid synthetic application transition'); END;
+
+CREATE TRIGGER hqse_lab_application_session_mode BEFORE UPDATE OF test ON sessions WHEN NEW.test IS NOT 1 AND EXISTS(SELECT 1 FROM hqse_lab_applications WHERE session_id=OLD.id) BEGIN SELECT RAISE(ABORT,'Synthetic application cannot become commercial'); END;
+
+CREATE TRIGGER hqse_lab_application_test_only BEFORE INSERT ON hqse_lab_applications WHEN NOT EXISTS(SELECT 1 FROM sessions WHERE id=NEW.session_id AND test=1) BEGIN SELECT RAISE(ABORT,'Synthetic session required'); END;
 
 CREATE TRIGGER payment_plan_max24_insert BEFORE INSERT ON payment_requests WHEN NEW.installments NOT BETWEEN 1 AND 24 BEGIN SELECT RAISE(ABORT,'Maximum 24 months'); END;
 

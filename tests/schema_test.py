@@ -81,4 +81,22 @@ class SchemaTests(unittest.TestCase):
         self.db.execute("UPDATE hqse_admin_view_grants SET revoked_at=unixepoch() WHERE id='fixture'")
         self.assertIsNone(self.db.execute(query,(token_hash,)).fetchone())
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_admin_view_audit").fetchone()[0],1)
+    def test_candidate_lab_isolated_immutable_and_cascade(self):
+        s=self.candidate(903)
+        values=(s,'HQSE-TEST-'+'A'*24,'future_application','5to10','to_verify','written')
+        sql="INSERT INTO hqse_lab_applications(session_id,reference,request_kind,availability,requirements,contact_preference) VALUES(?,?,?,?,?,?)"
+        self.db.execute(sql,values)
+        self.assertEqual(self.db.execute("SELECT status FROM hqse_lab_applications WHERE session_id=?",(s,)).fetchone(),('submitted_test',))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_applications SET availability='over10' WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE sessions SET test=0 WHERE id=?",(s,))
+        self.db.execute("UPDATE hqse_lab_applications SET status='withdrawn_test',withdrawn=CURRENT_TIMESTAMP WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_applications SET status='submitted_test',withdrawn=NULL WHERE session_id=?",(s,))
+        self.db.execute("INSERT INTO sessions(id,test) VALUES('commercial-fixture',0)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(sql,('commercial-fixture','HQSE-TEST-'+'B'*24,'orientation','undecided','to_verify','undecided'))
+        self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_applications").fetchone()[0],0)
 if __name__=='__main__': unittest.main(verbosity=2)
