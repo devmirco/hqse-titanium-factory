@@ -168,12 +168,12 @@ async function labPaymentRead(r,limit){
  try{while(true){const {done,value}=await reader.read();if(done)break;if(off+value.length>limit){await reader.cancel();return null}out.set(value,off);off+=value.length}return out.slice(0,off)}finally{reader.releaseLock()}
 }
 async function labPaymentCase(db,id,sha){
- return await db.prepare("SELECT c.reference,c.installments,c.status,c.created,c.simulated,(SELECT z.sha FROM hqse_lab_payment_receipts z WHERE z.session_id=c.session_id AND z.contract_sha=c.contract_sha) AS receipt_hash FROM hqse_lab_payment_cases c WHERE c.session_id=? AND c.contract_sha=?").bind(id,sha).first()
+ return await db.prepare("SELECT c.reference,c.installments,c.status,c.created,c.simulated,(SELECT m.first_month FROM hqse_lab_individual_cases m WHERE m.session_id=c.session_id AND m.sha=c.contract_sha) AS first_month,(SELECT z.sha FROM hqse_lab_payment_receipts z WHERE z.session_id=c.session_id AND z.contract_sha=c.contract_sha) AS receipt_hash FROM hqse_lab_payment_cases c WHERE c.session_id=? AND c.contract_sha=?").bind(id,sha).first()
 }
 function labPaymentView(c,sha){
  const p=turboPlan(c.installments);
  if(!p)throw Error("Invalid stored plan");
- const schedule=Array.from({length:p.installments},(_,i)=>({number:i+1,dueDate:new Date(Date.UTC(2027,i,5)).toISOString().slice(0,10),amountCents:i===p.installments-1?p.lastCents:p.regularCents}));
+ const schedule=c.first_month?schedulePlan(c.installments,c.first_month).installments:Array.from({length:p.installments},(_,i)=>({number:i+1,dueDate:new Date(Date.UTC(2027,i,5)).toISOString().slice(0,10),amountCents:i===p.installments-1?p.lastCents:p.regularCents}));
  return {test:true,identityVerified:false,commercialEnrollmentEnabled:false,realPayment:false,realEnrollment:false,contractSha:sha,reference:c.reference,status:c.status,created:c.created,simulatedAt:c.simulated||null,receiptSha:c.receipt_hash||null,plan:p,schedule,scheduleNotice:"Date di esempio per collaudo; nessuna scadenza reale.",fixtureOnly:true}
 }
 async function labPaymentApi(r,e){
@@ -846,4 +846,123 @@ async function integratedSafetyScheduled(controller,env){
  return hqseFactoryScheduled(controller,env);
 }
 export {studyEstimate,onboardingView,requestBudget};
-export default {fetch:integratedSafetyFetch,scheduled:integratedSafetyScheduled};
+
+const CASE_VERSION="LAB-2";
+function individualCaseInput(b){
+ if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==3||!["consumer","professional"].includes(b.party))return null;
+ const plan=schedulePlan(b.n,b.firstMonth);return plan?{party:b.party,plan}:null;
+}
+function individualCaseText(input,reference){
+ const p=input.plan,party=input.party==="consumer"?"Consumatore di prova":"Professionista di prova";
+ return draftContract(p.installments.length)+"\n\nALLEGATO INDIVIDUALE DI COLLAUDO "+CASE_VERSION+"\nRiferimento sintetico: "+reference+"\nProfilo fittizio: "+party+"\nDecorrenza esemplificativa: "+p.firstMonth+"\n"+p.installments.map(x=>x.number+" | "+x.dueDate+" | EUR "+(x.amountCents/100).toFixed(2)).join("\n")+"\nNessun dato reale. Nessuna firma o obbligazione. Il profilo scelto non attesta la qualifica giuridica di una persona.";
+}
+function syntheticPaymentCopy(row){
+ if(!row||!/^HQSE-TEST-[A-F0-9]{24}$/.test(row.reference)||!turboPlan(row.installments))return null;
+ return {test:true,realPayment:false,commercialEnrollmentEnabled:false,reference:row.reference,initialCents:49700,text:"SOLO TEST — NON EFFETTUARE PAGAMENTI\nRiferimento sintetico: "+row.reference+"\nImporto iniziale simulato: EUR 497,00"};
+}
+function nextCandidateAction(state){
+ const actions={pending:["review","Revisione umana della richiesta","Amministrazione di prova"],needs_information:["clarify","Preparare un chiarimento, senza invii","Amministrazione di prova"],reviewed:["reviewed","Consultare il riepilogo di orientamento","Candidato di prova"],closed:["closed","Nessuna ulteriore azione","Nessuno"],withdrawn:["withdrawn","Richiesta ritirata; nessun contatto","Nessuno"]};
+ const a=actions[state]||["orientation","Completare orientamento e richiesta","Candidato di prova"];return {code:a[0],label:a[1],responsible:a[2]};
+}
+async function individualCaseRow(db,sid,sha){
+ return db.prepare("SELECT c.sha,c.body,c.installments,m.version,m.party,m.first_month,m.created_at,a.accepted_at,d.simulation_ack,d.terms_ack,d.privacy_ack,p.reference,p.status payment_status FROM lab_contracts c JOIN hqse_lab_individual_cases m ON m.session_id=c.session_id AND m.sha=c.sha LEFT JOIN lab_acceptances a ON a.session_id=c.session_id AND a.sha=c.sha AND a.kind='TEST_ONLY' LEFT JOIN hqse_lab_case_declarations d ON d.session_id=c.session_id AND d.sha=c.sha LEFT JOIN hqse_lab_payment_cases p ON p.session_id=c.session_id AND p.contract_sha=c.sha WHERE c.session_id=? AND c.sha=?").bind(sid,sha).first();
+}
+async function individualCaseView(row){
+ if(!row||row.version!==CASE_VERSION||await hashHex(new TextEncoder().encode(row.body))!==row.sha)return null;
+ const plan=schedulePlan(row.installments,row.first_month);if(!plan)return null;
+ return {test:true,realPayment:false,realEnrollment:false,identityVerified:false,commercialEnrollmentEnabled:false,sha:row.sha,text:row.body,version:row.version,party:row.party,createdAt:row.created_at,acceptedAt:row.accepted_at||null,declarations:row.accepted_at?{simulation:row.simulation_ack===1,terms:row.terms_ack===1,privacy:row.privacy_ack===1}:null,plan,payment:row.reference?{reference:row.reference,status:row.payment_status}:null};
+}
+async function individualCaseApi(r,e){
+ const u=new URL(r.url),action=u.pathname.split("/").pop(),db=e.DB;
+ if(!["list","status","draft","accept","copy"].includes(action))return json({error:"Percorso non disponibile"},404);
+ const get=action==="list"||action==="status";
+ if(r.method!==(get?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(!get&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ try{
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ if(action==="list"){
+  if(u.search)return json({error:"Parametri non consentiti"},400);
+  const x=await db.prepare("SELECT sha,party,first_month,created_at FROM hqse_lab_individual_cases WHERE session_id=? ORDER BY created_at DESC,sha LIMIT 25").bind(s.id).all();
+  return json({test:true,commercialEnrollmentEnabled:false,rows:x.results});
+ }
+ let b;
+ if(get){if([...u.searchParams.keys()].length!==1||u.searchParams.getAll("sha").length!==1)return json({error:"Riferimento richiesto"},400);b={sha:u.searchParams.get("sha")}}
+ else{
+  if(u.search)return json({error:"Parametri non consentiti"},400);
+  if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json({error:"JSON richiesto"},415);
+  const bytes=await labPaymentRead(r,512);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+  try{b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes))}catch{return json({error:"JSON non valido"},400)}
+  if(!b||typeof b!=="object"||Array.isArray(b))return json({error:"Oggetto richiesto"},400);
+  const scope="case:"+await hashHex(new TextEncoder().encode(s.id+":"+Math.floor(Date.now()/60000)));
+  if(!await requestBudget(db,scope,30))return json({error:"Troppe richieste"},429,{"Retry-After":"60"});
+ }
+ if(action==="draft"){
+  const input=individualCaseInput(b);if(!input)return json({error:"Scegli esclusivamente profilo sintetico, mese e rate"},400);
+  const reference="HQSE-LAB-"+(await hashHex(new TextEncoder().encode("individual:"+s.id))).slice(0,20).toUpperCase(),text=individualCaseText(input,reference),sha=await hashHex(new TextEncoder().encode(text));
+  const existing=await individualCaseRow(db,s.id,sha);
+  if(existing){const v=await individualCaseView(existing);return v?json(v):json({error:"Snapshot non verificabile"},503)}
+  const count=await db.prepare("SELECT COUNT(*) n FROM hqse_lab_individual_cases WHERE session_id=?").bind(s.id).first();
+  if(!count||count.n>=24)return json({error:"Limite bozze di prova raggiunto"},409);
+  await db.batch([db.prepare("INSERT OR IGNORE INTO lab_contracts(session_id,sha,body,installments) SELECT id,?,?,? FROM sessions WHERE id=? AND test=1").bind(sha,text,input.plan.installments.length,s.id),db.prepare("INSERT OR IGNORE INTO hqse_lab_individual_cases(session_id,sha,version,party,first_month) SELECT session_id,sha,'LAB-2',?,? FROM lab_contracts WHERE session_id=? AND sha=? AND (SELECT COUNT(*) FROM hqse_lab_individual_cases WHERE session_id=?)<24").bind(input.party,input.plan.firstMonth,s.id,sha,s.id)]);
+  const v=await individualCaseView(await individualCaseRow(db,s.id,sha));return v?json(v):json({error:"Bozza non confermata"},409);
+ }
+ if(typeof b.sha!=="string"||!/^[a-f0-9]{64}$/.test(b.sha))return json({error:"Riferimento non valido"},400);
+ if(action==="copy"){
+  if(Object.keys(b).length!==2||b.ack!==true)return json({error:"Autorizza esplicitamente la copia sintetica"},400);
+  const row=await db.prepare("SELECT p.reference,p.installments FROM hqse_lab_payment_cases p JOIN lab_acceptances a ON a.session_id=p.session_id AND a.sha=p.contract_sha AND a.kind='TEST_ONLY' WHERE p.session_id=? AND p.contract_sha=?").bind(s.id,b.sha).first();
+  const v=syntheticPaymentCopy(row);return v?json(v):json({error:"Caso accettato di prova richiesto"},404);
+ }
+ const row=await individualCaseRow(db,s.id,b.sha),v=await individualCaseView(row);if(!v)return json({error:"Bozza individuale non trovata"},404);
+ if(get)return json(v);
+ if(Object.keys(b).length!==4||b.simulation!==true||b.terms!==true||b.privacy!==true)return json({error:"Conferma separatamente le tre dichiarazioni di prova"},400);
+ await db.batch([db.prepare("INSERT OR IGNORE INTO hqse_lab_case_declarations(session_id,sha,simulation_ack,terms_ack,privacy_ack) VALUES(?,?,1,1,1)").bind(s.id,b.sha),db.prepare("INSERT OR IGNORE INTO lab_acceptances(session_id,sha,accepted_at,identity,kind) VALUES(?,?,?,'Candidato Test','TEST_ONLY')").bind(s.id,b.sha,new Date().toISOString())]);
+ const accepted=await individualCaseView(await individualCaseRow(db,s.id,b.sha));return accepted?.acceptedAt&&Object.values(accepted.declarations).every(Boolean)?json(accepted):json({error:"Dichiarazioni non confermate"},409);
+ }catch{return json({error:"Laboratorio individuale non disponibile"},503)}
+}
+async function candidateProgressApi(r,e){
+ if(r.method!=="GET")return json({error:"Metodo non consentito"},405);
+ if(new URL(r.url).search)return json({error:"Parametri non consentiti"},400);
+ try{const s=await getSession(r,e.DB);if(!s)return json({error:"Sessione sintetica richiesta"},401);
+ const row=await e.DB.prepare("SELECT a.reference,CASE WHEN a.status='withdrawn_test' THEN 'withdrawn' ELSE COALESCE(v.state,'pending') END state,v.updated FROM hqse_lab_applications a LEFT JOIN hqse_lab_candidate_reviews v ON v.session_id=a.session_id WHERE a.session_id=?").bind(s.id).first();
+ return json({test:true,commercialEnrollmentEnabled:false,reference:row?.reference||null,state:row?.state||"orientation",nextAction:nextCandidateAction(row?.state),updated:row?.updated||null});
+ }catch{return json({error:"Stato non disponibile"},503)}
+}
+function individualCasePage(){return '<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HQSE | Fascicolo individuale di prova</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.5 system-ui}main{max-width:820px;margin:auto;padding:20px}section{border:1px solid #dfe4ef;background:white;border-radius:20px;margin:16px 0;padding:20px}label{display:block;margin:12px 0}button,select,input{font:inherit;max-width:100%;min-height:44px;padding:8px}button{margin:6px;border:1px solid #4530a0;background:white;color:#4530a0;border-radius:12px}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto}textarea{width:100%;min-height:95px;font:inherit}a{color:#4530a0}:focus-visible{outline:3px solid #5143bd;outline-offset:3px}[hidden]{display:none!important}</style><main><p>HQSE FREEDOM 300 · SOLO COLLAUDO</p><h1>Il tuo fascicolo individuale</h1><p>Seleziona un profilo fittizio. Non inserire dati personali: nessuna firma, pagamento, qualifica o iscrizione reale.</p><section><button id="start" type="button">Avvia o riprendi sessione di prova</button><label for="saved">Bozze salvate</label><select id="saved"><option value="">Seleziona una bozza</option></select><button id="resume" type="button" disabled>Riprendi</button><label for="party">Profilo sintetico</label><select id="party"><option value="consumer">Consumatore di prova</option><option value="professional">Professionista di prova</option></select><label for="month">Mese esemplificativo</label><input id="month" type="month" value="2027-01" min="2000-01" max="2099-12"><label for="n">Rate successive (1–24)</label><input id="n" type="number" min="1" max="24" value="24"><button id="draft" type="button" disabled>Genera bozza individuale</button></section><section id="case" hidden><h2>Riepilogo e documento</h2><p id="meta"></p><pre id="doc"></pre><button id="download" type="button">Scarica bozza TXT</button><label><input id="simulation" type="checkbox"> Confermo solo la simulazione</label><label><input id="terms" type="checkbox"> Ho esaminato separatamente condizioni, recesso e foro della bozza</label><label><input id="privacy" type="checkbox"> Confermo il trattamento dei soli dati sintetici per il collaudo; nessun consenso marketing</label><button id="accept" type="button" disabled>Registra dichiarazioni di prova</button><p id="accepted"></p><button id="payment" type="button" disabled>Crea o riprendi caso pagamento sintetico</button><div id="pay" hidden><p id="payState"></p><label><input id="copyAck" type="checkbox"> Autorizzo la copia esclusivamente dei parametri di prova</label><button id="copy" type="button" disabled>Copia riferimento e importo sintetici</button><textarea id="copyText" readonly hidden aria-label="Parametri sintetici da copiare"></textarea><p><a id="fixture" href="#">Scarica ricevuta fittizia</a></p><label for="file">Carica lo stesso PDF di prova</label><input id="file" type="file" accept="application/pdf"><button id="upload" type="button">Verifica ricevuta fittizia</button><button id="simulate" type="button" disabled>Conferma simulazione</button></div></section><p id="status" role="status" aria-live="polite"></p><p><a href="/onboarding-test">Checklist avvio</a> · <a href="/candidatura-test">Candidatura di prova</a> · <a href="/laboratorio">Laboratorio precedente</a></p></main><script src="/fascicolo-test.js" defer></script></html>'}
+function individualCaseClient(){
+ const $=id=>document.getElementById(id);let current=null,busy=false,started=false,payment=null;
+ const note=t=>$("status").textContent=t;
+ async function api(path,body,raw){const options={cache:"no-store",credentials:"same-origin",redirect:"error"};if(body!==undefined){options.method="POST";options.headers={"Content-Type":raw?"application/pdf":"application/json"};options.body=raw?body:JSON.stringify(body)}const r=await fetch(path,options),j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non disponibile");return j}
+ const endpoint="/api/lab/case/",pay="/api/lab/payment/";
+ function buttons(){for(const id of ["start","resume","draft","accept","payment","copy","upload","simulate"])$(id).disabled=busy||({start:false,resume:!started||!$("saved").value,draft:!started,accept:!current||!!current.acceptedAt||!["simulation","terms","privacy"].every(x=>$(x).checked),payment:!current?.acceptedAt,copy:!payment||!$("copyAck").checked,upload:!payment,simulate:!payment?.receiptSha||payment.status==="simulated_confirmed"}[id]);}
+ async function run(fn){if(busy)return;busy=true;buttons();try{await fn();note("Stato di prova aggiornato.")}catch(err){note(err.message)}finally{busy=false;buttons()}}
+ async function list(){const j=await api(endpoint+"list");$("saved").replaceChildren(new Option("Seleziona una bozza",""));for(const row of j.rows)$("saved").append(new Option((row.party==="consumer"?"Consumatore":"Professionista")+" · "+row.first_month+" · "+row.sha.slice(0,10),row.sha));if(current)$("saved").value=current.sha;}
+ function render(v){current=v;payment=null;$("case").hidden=false;$("pay").hidden=true;$("copyAck").checked=false;$("copyText").hidden=true;$("copyText").value="";$("meta").textContent=v.version+" · SHA-256 "+v.sha;$("doc").textContent=v.text;$("accepted").textContent=v.acceptedAt?"Dichiarazioni registrate il "+v.acceptedAt:"Bozza non sottoscrivibile";for(const id of ["simulation","terms","privacy"]){$(id).checked=!!v.declarations?.[id];$(id).disabled=!!v.acceptedAt}buttons();}
+ function renderPay(v){payment=v;$("pay").hidden=false;$("payState").textContent=v.reference+" · "+v.status+" · SOLO TEST";$("fixture").href=pay+"fixture?sha="+current.sha;buttons();}
+ $("start").onclick=()=>run(async()=>{await api("/api/start",{});started=true;await list()});
+ $("saved").onchange=buttons;$("resume").onclick=()=>run(async()=>{render(await api(endpoint+"status?sha="+$("saved").value));if(current.payment)renderPay(await api(pay+"status?sha="+current.sha))});
+ $("draft").onclick=()=>run(async()=>{render(await api(endpoint+"draft",{party:$("party").value,firstMonth:$("month").value,n:Number($("n").value)}));await list()});
+ for(const id of ["simulation","terms","privacy","copyAck"])$(id).onchange=buttons;
+ $("accept").onclick=()=>run(async()=>{render(await api(endpoint+"accept",{sha:current.sha,simulation:$("simulation").checked,terms:$("terms").checked,privacy:$("privacy").checked}))});
+ $("download").onclick=()=>{if(!current)return;const u=URL.createObjectURL(new Blob([current.text],{type:"text/plain;charset=utf-8"}));const a=document.createElement("a");a.href=u;a.download="HQSE-bozza-di-prova.txt";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
+ $("payment").onclick=()=>run(async()=>{renderPay(await api(pay+"create",{sha:current.sha}))});
+ $("copy").onclick=()=>{if(busy||!payment||!$("copyAck").checked)return;void run(async()=>{const v=await api(endpoint+"copy",{sha:current.sha,ack:true});$("copyText").value=v.text;$("copyText").hidden=false;try{await navigator.clipboard.writeText(v.text)}catch{$("copyText").focus();$("copyText").select()}})};
+ $("upload").onclick=()=>run(async()=>{const f=$("file").files[0];if(!f||f.size>8192)throw Error("Seleziona il PDF fittizio entro 8 KB");renderPay(await api(pay+"receipt?sha="+current.sha,f,true));$("file").value=""});
+ $("simulate").onclick=()=>{if(!confirm("Confermare esclusivamente il collaudo?"))return;void run(async()=>renderPay(await api(pay+"simulate",{sha:current.sha,confirm:true})))};
+ buttons();
+}
+async function caseReleaseFetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ if(p.startsWith("/api/lab/case/"))return individualCaseApi(r,e);
+ if(p==="/api/lab/progress")return candidateProgressApi(r,e);
+ if(r.method==="GET"&&p==="/fascicolo-test")return html(individualCasePage());
+ if(r.method==="GET"&&p==="/fascicolo-test.js")return new Response("("+individualCaseClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const res=await integratedSafetyFetch(r,e,ctx);if(!res.ok||r.method!=="GET")return res;
+ if(p==="/health")return json({...await res.json(),version:"0.24.0-turbo",releaseId:"hqse-024-case-20261215-a",individualCaseLab:true,authorizedSyntheticCopy:true,candidateProgress:true});
+ if(p==="/admin-review.js"){const body=await res.text();return new Response(body.replace('el("p","Prossima azione: "+nextAction[row.state])','el("p","Prossima azione: "+(row.nextAction?.label||nextAction[row.state])+" · Responsabile: "+(row.nextAction?.responsible||"Da definire"))'),{headers:res.headers})}
+ if(p==="/api/admin/review/queue"){const j=await res.json();return json({...j,rows:j.rows.map(row=>({...row,nextAction:nextCandidateAction(row.state)}))})}
+ if(p==="/onboarding-test.js"){const body=await res.text();return new Response(body.replace('$("status").textContent=j.ready?', 'const pr=await fetch("/api/lab/progress",{cache:"no-store"});if(pr.ok){const v=await pr.json();$("next").textContent+=" · "+v.nextAction.label+" · "+v.nextAction.responsible;}$("status").textContent=j.ready?'),{headers:res.headers})}
+ if(["/","/orientamento","/laboratorio","/onboarding-test","/candidatura-test"].includes(p))return html((await res.text()).replace("</main>",'<p><a href="/fascicolo-test">Fascicolo individuale, contratto e pagamento di prova</a></p></main>'));
+ return res;
+}
+export {individualCaseInput,individualCaseText,syntheticPaymentCopy,nextCandidateAction};
+export default {fetch:caseReleaseFetch,scheduled:integratedSafetyScheduled};

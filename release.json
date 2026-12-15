@@ -1,12 +1,12 @@
 {
   "environment": "staging",
   "commercialEnrollmentEnabled": false,
-  "publicSourceSha": "7cfdc4d19f544331b5fef85fb1233e69e6b93284eb7f18d669b58a32c3a840cc",
-  "baseDeployedSha": "a3e43a4ea6985bd08b97585e8a5a67b3412135f24c6d828d1608361a7d1c63a1",
+  "publicSourceSha": "a6d25572092a6eff3bd34a051e5ecdc5f66e1b89c14c00539e3732b2941c83ea",
+  "baseDeployedSha": "8b214fc8cd2cd8d6271a0928e21d244d65a45ed5a0ff7e2404d443c8a3ae3718",
   "expectedDeployedSha": "8b214fc8cd2cd8d6271a0928e21d244d65a45ed5a0ff7e2404d443c8a3ae3718",
-  "version": "0.23.0-turbo",
-  "releaseId": "hqse-023-integrated-20261215-a",
+  "version": "0.24.0-turbo",
+  "releaseId": "hqse-024-case-20261215-a",
   "hydrationRequired": true,
-  "liveSmokeReady": true,
+  "liveSmokeReady": false,
   "protocol": "pre-post-v3"
 }
