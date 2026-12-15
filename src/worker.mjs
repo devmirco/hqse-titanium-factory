@@ -634,4 +634,52 @@ async function masterclassReleaseFetch(r,e,ctx){
  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.20.0-turbo",masterclass:{mode:"autoguided",minutes:60,lessons:6,questions:6,registrationEnabled:false}});
  return res;
 }
-export default {fetch:masterclassReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+function schedulePlan(n,firstMonth){
+ const plan=turboPlan(n);
+ if(!plan||typeof firstMonth!=="string"||!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(firstMonth))return null;
+ const [year,month]=firstMonth.split("-").map(Number);
+ const installments=Array.from({length:n},(_,i)=>{const index=year*12+month-1+i;return {number:i+1,dueDate:String(Math.floor(index/12))+"-"+String(index%12+1).padStart(2,"0")+"-05",amountCents:i===n-1?plan.lastCents:plan.regularCents};});
+ return {test:true,firstMonth,dueDay:5,currency:"EUR",totalCents:plan.totalCents,initialCents:plan.initialCents,balanceCents:plan.balanceCents,installments,commercialEnrollmentEnabled:false,notice:"Simulazione con decorrenza scelta dall'utente, non un piano sottoscritto o una richiesta di pagamento."};
+}
+async function publicAvailability(db){
+ const c=await db.prepare("SELECT capacity,active,closes FROM cohorts WHERE id=1").first();
+ if(!c||!Number.isSafeInteger(c.capacity)||c.capacity<1||c.capacity>30||![0,1].includes(c.active))throw Error("Invalid cohort");
+ return {configuredCapacity:c.capacity,commercialEnrollmentEnabled:false,status:"closed",availableSeats:null,commercialDeadline:null,notice:"Capienza massima configurata: "+c.capacity+". Iscrizioni non aperte. Nessun posto prenotabile, nessuna scadenza commerciale attiva."};
+}
+function schedulePage(){
+ return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Simulatore del piano</title><link rel="manifest" href="/manifest.json"><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.6 system-ui,sans-serif}main{max-width:780px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section{background:white;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:12px 0}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}label{display:block;font-weight:650;margin:14px 0 6px}input{font:inherit;width:100%;padding:10px;border:1px solid #8994ac;border-radius:8px}input[type=range]{padding:4px;accent-color:#5940aa}button{background:#5940aa;color:#fff;border:0;border-radius:10px;font:inherit;font-weight:650;min-height:44px;padding:12px 16px;cursor:pointer;margin:8px 8px 0 0}button:disabled{opacity:.55;cursor:not-allowed}.total{font-size:2rem;font-weight:800;line-height:1.2}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:9px;border-bottom:1px solid #e1e4ee}th:last-child,td:last-child{text-align:right}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300</p><h1>Il tuo piano di pagamento</h1><p class="notice"><strong>SOLO SIMULAZIONE.</strong> Le condizioni definitive e la decorrenza devono essere concordate e approvate. Questo strumento non costituisce un contratto, non riserva un posto e non autorizza pagamenti.</p><section><p id="availability" role="status">Verifica disponibilità…</p><p class="total">€4.997 complessivi</p><p>€497 iniziali + €4.500 di saldo.</p><form id="scheduleForm"><label for="n">Rate successive: <output id="count" for="n">24</output></label><input id="n" type="range" min="1" max="24" step="1" value="24"><label for="firstMonth">Mese della prima rata da simulare (AAAA-MM)</label><input id="firstMonth" type="month" min="2000-01" max="2099-12" required><p>Le rate successive cadono il giorno 5 di ogni mese. Il mese iniziale va scelto esplicitamente.</p><button id="submit" type="submit">Calcola il calendario</button></form></section><section id="result" hidden><h2>Calendario indicativo</h2><p id="summary"></p><div class="tablewrap"><table><caption>Rate successive alla quota iniziale</caption><thead><tr><th scope="col">Rata</th><th scope="col">Scadenza</th><th scope="col">Importo</th></tr></thead><tbody id="rows"></tbody></table></div><p id="total"></p><button id="download" type="button" disabled>Scarica calendario di prova</button></section><p id="status" role="status" aria-live="polite"></p><p><a href="/orientamento">Programma e condizioni</a> · <a href="/laboratorio">Laboratorio contrattuale</a> · <a href="/">Torna al percorso</a></p></main><script src="/piano-rateale.js" defer></script></body></html>`;
+}
+function scheduleClient(){
+ const $=id=>document.getElementById(id);
+ const money=c=>(c/100).toLocaleString("it-IT",{style:"currency",currency:"EUR"});
+ const date=d=>d.split("-").reverse().join("/");
+ let current=null,serial=0;
+ function invalidate(){serial++;current=null;$("result").hidden=true;$("download").disabled=true;$("status").textContent="";}
+ $("n").oninput=()=>{$("count").value=$("n").value;invalidate();};$("firstMonth").oninput=invalidate;
+ fetch("/api/availability",{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error();const j=await r.json();$("availability").textContent=j.notice;}).catch(()=>$("availability").textContent="Disponibilità non verificabile. Nessuna iscrizione aperta.");
+ $("scheduleForm").onsubmit=async ev=>{ev.preventDefault();invalidate();const generation=serial,n=$("n").value,month=$("firstMonth").value;if(!month)return;$("status").textContent="Calcolo in corso…";try{const r=await fetch("/api/turbo/schedule?n="+encodeURIComponent(n)+"&firstMonth="+encodeURIComponent(month),{cache:"no-store"});const j=await r.json();if(generation!==serial)return;if(!r.ok||!j.test||j.commercialEnrollmentEnabled!==false)throw Error(j.error||"Calcolo non disponibile");const total=j.installments.reduce((a,b)=>a+b.amountCents,j.initialCents);if(total!==j.totalCents||j.totalCents!==499700||j.installments.length!==Number(n))throw Error("Piano non coerente");current=j;$("rows").replaceChildren();for(const x of j.installments){const tr=document.createElement("tr");for(const v of [x.number,date(x.dueDate),money(x.amountCents)]){const td=document.createElement("td");td.textContent=v;tr.append(td)}$("rows").append(tr)}$("summary").textContent=money(j.initialCents)+" iniziali + "+money(j.balanceCents)+" in "+j.installments.length+" rate successive.";$("total").textContent="Totale verificato: "+money(total);$("result").hidden=false;$("download").disabled=false;$("status").textContent="Calendario di prova disponibile.";}catch(err){if(generation===serial)$("status").textContent=err.message;}};
+ $("download").onclick=()=>{if(!current)return;const j=current;const body=["HQSE - PIANO DI PROVA","Nessun obbligo o pagamento autorizzato.","Quota iniziale: "+money(j.initialCents),"Prima rata simulata: "+j.firstMonth,...j.installments.map(x=>x.number+"; "+date(x.dueDate)+"; "+money(x.amountCents)),"Totale: "+money(j.totalCents)].join("\n");const url=URL.createObjectURL(new Blob([body],{type:"text/plain;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="HQSE-calendario-di-prova.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+}
+async function packetReleaseFetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ if(p==="/api/turbo/schedule"){
+  if(r.method!=="GET")return json({error:"Metodo non consentito"},405);
+  const keys=[...u.searchParams.keys()],ns=u.searchParams.get("n"),month=u.searchParams.get("firstMonth");
+  if(keys.length!==2||u.searchParams.getAll("n").length!==1||u.searchParams.getAll("firstMonth").length!==1||!/^(?:[1-9]|1[0-9]|2[0-4])$/.test(ns||""))return json({error:"Scegli da 1 a 24 rate e il mese di decorrenza"},400);
+  const plan=schedulePlan(Number(ns),month);return plan?json(plan):json({error:"Mese non valido: usa AAAA-MM"},400);
+ }
+ if(p==="/api/availability"){
+  if(r.method!=="GET")return json({error:"Metodo non consentito"},405);
+  if(u.search)return json({error:"Parametri non ammessi"},400);
+  try{return json(await publicAvailability(e.DB))}catch{return json({error:"Disponibilità non verificabile",commercialEnrollmentEnabled:false},503)}
+ }
+ if(r.method==="GET"&&p==="/piano-rateale")return html(schedulePage());
+ if(r.method==="GET"&&p==="/piano-rateale.js")return new Response("("+scheduleClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const res=await masterclassReleaseFetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&["/","/orientamento"].includes(p))return html((await res.text()).replace("</main>",'<section style="margin:22px 0;padding:18px;border:1px solid #dfe4ef;border-radius:16px;background:white"><h2>Simula le scadenze</h2><p>Da 1 a 24 rate, giorno 5, decorrenza a scelta. Nessun pagamento o impegno.</p><p><a href="/piano-rateale">Apri il calendario rateale</a></p></section></main>'));
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.21.0-turbo",installmentCalendar:{enabled:true,dueDay:5,max:24,testOnly:true},availabilityEndpoint:true});
+ return res;
+}
+export default {fetch:packetReleaseFetch,scheduled:hqseFactoryScheduled};
