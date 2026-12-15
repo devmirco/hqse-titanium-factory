@@ -1,12 +1,12 @@
 {
   "environment": "staging",
   "commercialEnrollmentEnabled": false,
-  "publicSourceSha": "668f2d91b3aa802318a717a84f1ed82b9e6a9d3d51fa7c2b419aeae263220e58",
-  "baseDeployedSha": "528825b92715142b91efeb729ac9c35e1e6a538b1b30e1a430c589c6f4945097",
-  "expectedDeployedSha": "50b566bc879ab9607638a5a29a1020c00e27d664d536256bdbee96eff5385918",
-  "version": "0.28.0-turbo",
-  "releaseId": "hqse-028-hyperdrive-20261215-b",
+  "publicSourceSha": "33af2e047503e977135ef9a14bee397fb0c698cd4754d2ac833d20d863e12198",
+  "baseDeployedSha": "50b566bc879ab9607638a5a29a1020c00e27d664d536256bdbee96eff5385918",
+  "expectedDeployedSha": "7aa1f03787c68e781f914462344cd5e40b9b404c0af90d9896200c674129b9c5",
+  "version": "0.29.0-hyperdrive",
+  "releaseId": "hqse-029-cumulative-20261215",
   "hydrationRequired": true,
   "liveSmokeReady": true,
-  "protocol": "pre-post-v3"
+  "protocol": "single-commit-v1"
 }
