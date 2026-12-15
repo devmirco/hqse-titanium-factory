@@ -3,10 +3,10 @@
   "commercialEnrollmentEnabled": false,
   "publicSourceSha": "96f222e35241577d7806f16df3768e9507c4383b06fc3cfa8ae2491fa4cef8d8",
   "baseDeployedSha": "845d8dd50e6e35e7e715df76bb1eb68d80a1fa7801e4ac88bb186535b80224ee",
-  "expectedDeployedSha": "845d8dd50e6e35e7e715df76bb1eb68d80a1fa7801e4ac88bb186535b80224ee",
+  "expectedDeployedSha": "e2fede423b4e3ed72f61c6cda5c8011a5b24c1a8dbacdbd02df53a9e778614f8",
   "version": "0.25.0-turbo",
   "releaseId": "hqse-025-relationship-20261215-a",
   "hydrationRequired": true,
-  "liveSmokeReady": false,
+  "liveSmokeReady": true,
   "protocol": "pre-post-v3"
 }
