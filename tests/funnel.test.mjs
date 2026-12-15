@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/worker.mjs';
+const origin='https://hqse.example.invalid', sid='11111111-1111-4111-8111-111111111111';
+test('valid test profile and offer create only approved milestones; anonymous and incomplete flows do not',async()=>{const js=await (await worker.fetch(new Request(origin+'/app.js'),{})).text();const Q=JSON.parse(js.match(/^\s*const Q=(\[.*?\]);/s)[1]);let answers={};const log=[];
+const DB={prepare(sql){return {args:[],bind(...args){this.args=args;return this;},async first(){if(sql.includes('FROM sessions'))return {id:sid,test:1,answers:JSON.stringify(answers)};if(sql.includes('FROM cohorts'))return {capacity:30,active:0};throw Error(sql);},async run(){assert.match(sql,/INSERT OR IGNORE INTO hqse_funnel_touchpoints/);assert.match(sql,/test=1/);log.push(this.args);return {success:true};}}}};
+const rq=p=>new Request(origin+p,{headers:{Cookie:'hqse='+sid}});
+assert.equal((await worker.fetch(new Request(origin+'/api/turbo/offer-preview'),{DB})).status,401);
+assert.equal((await worker.fetch(rq('/api/turbo/offer-preview'),{DB})).status,409);
+assert.equal(log.length,0);
+answers=Object.fromEntries(Q.map(x=>[x[0],x[2][0]]));
+assert.equal((await worker.fetch(rq('/api/profile'),{DB})).status,200);
+assert.equal((await worker.fetch(rq('/api/turbo/offer-preview'),{DB})).status,200);
+assert.deepEqual(log,[['profile_generated',sid],['offer_preview_generated',sid]]);
+});
+test('test measurement is disclosed, no public metrics endpoint exposed',async()=>{const p=await (await worker.fetch(new Request(origin+'/'),{})).text();assert.match(p,/tappe tecniche raggiunte/);assert.match(p,/Non sono usati per marketing/);assert.equal((await worker.fetch(new Request(origin+'/api/admin/funnel-metrics'),{})).status,404);});

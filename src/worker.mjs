@@ -243,4 +243,26 @@ async function p3Fetch(r,e,ctx){
   return res;
  }catch(err){return json({error:"Operazione di collaudo non riuscita"},500)}
 }
-export default {fetch:p3Fetch,scheduled:hqseFactoryScheduled};
+
+
+async function p4Fetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ if(r.method==="GET"&&p==="/"){
+  const res=await p3Fetch(r,e,ctx);
+  if(!res.ok)return res;
+  const page=await res.text();
+  return html(page.replace("Le risposte sono associate a una sessione di test con cookie tecnico.","Le risposte sono associate a una sessione di test con cookie tecnico. Il collaudo registra anche le tappe tecniche raggiunte (generazione del profilo e dell’anteprima); questi dati vengono eliminati con la sessione. Non sono usati per marketing."));
+ }
+ const res=await p3Fetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&(p==="/api/profile"||p==="/api/turbo/offer-preview")){
+  const id=cookie(r);
+  if(id){
+   try{
+    await e.DB.prepare("INSERT OR IGNORE INTO hqse_funnel_touchpoints(session_id,kind) SELECT id,? FROM sessions WHERE id=? AND test=1 AND updated >= datetime('now','-7 days')").bind(p==="/api/profile"?"profile_generated":"offer_preview_generated",id).run();
+   }catch(err){console.warn("HQSE staging milestone write unavailable")}
+  }
+ }
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.13.0-turbo",conversionMetrics:"private-d1-current-state"});
+ return res;
+}
+export default {fetch:p4Fetch,scheduled:hqseFactoryScheduled};

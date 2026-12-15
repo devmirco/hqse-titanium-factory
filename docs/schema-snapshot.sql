@@ -31,6 +31,12 @@ CREATE TABLE hqse_factory_repo_files(path TEXT PRIMARY KEY,content TEXT NOT NULL
 
 CREATE TABLE hqse_factory_source_snapshots(sha TEXT PRIMARY KEY,source TEXT NOT NULL,version TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP);
 
+CREATE TABLE hqse_funnel_touchpoints(
+session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+kind TEXT NOT NULL CHECK(kind IN ('profile_generated','offer_preview_generated')),
+created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+PRIMARY KEY(session_id,kind));
+
 CREATE TABLE hqse_lab_payment_cases(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,installments INTEGER NOT NULL CHECK(installments BETWEEN 1 AND 24),status TEXT NOT NULL DEFAULT 'created' CHECK(status IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,simulated TEXT,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES lab_contracts(session_id,sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_lab_payment_events(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha,kind),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
@@ -58,3 +64,38 @@ CREATE TRIGGER capacity_guard BEFORE INSERT ON enrollments BEGIN SELECT CASE WHE
 CREATE TRIGGER payment_plan_max24_insert BEFORE INSERT ON payment_requests WHEN NEW.installments NOT BETWEEN 1 AND 24 BEGIN SELECT RAISE(ABORT,'Maximum 24 months'); END;
 
 CREATE TRIGGER payment_plan_max24_update BEFORE UPDATE OF installments ON payment_requests WHEN NEW.installments NOT BETWEEN 1 AND 24 BEGIN SELECT RAISE(ABORT,'Maximum 24 months'); END;
+
+CREATE VIEW hqse_funnel_current_metrics AS
+WITH cohorts(mode,test) AS (VALUES('test',1),('commercial',0)),
+totals AS (SELECT m.mode,COUNT(f.session_id) AS sessions,
+COALESCE(SUM(f.answered_any),0) AS answered_any,COALESCE(SUM(f.answered_all),0) AS answered_all,
+COALESCE(SUM(f.profile_generated),0) AS profile_generated,COALESCE(SUM(f.dossier_served),0) AS dossier_served,
+COALESCE(SUM(f.dossier_acknowledged),0) AS dossier_acknowledged,COALESCE(SUM(f.offer_preview_generated),0) AS offer_preview_generated,
+COALESCE(SUM(f.contact_recorded),0) AS contact_recorded,COALESCE(SUM(f.application_recorded),0) AS application_recorded,
+COALESCE(SUM(f.payment_verification_recorded),0) AS payment_verification_recorded,COALESCE(SUM(f.enrollment_recorded),0) AS enrollment_recorded,
+COALESCE(SUM(CASE WHEN m.test=1 THEN f.lab_draft ELSE 0 END),0) AS lab_draft,
+COALESCE(SUM(CASE WHEN m.test=1 THEN f.lab_accepted ELSE 0 END),0) AS lab_accepted,
+COALESCE(SUM(CASE WHEN m.test=1 THEN f.lab_payment_case ELSE 0 END),0) AS lab_payment_case,
+COALESCE(SUM(CASE WHEN m.test=1 THEN f.lab_receipt ELSE 0 END),0) AS lab_receipt,
+COALESCE(SUM(CASE WHEN m.test=1 THEN f.lab_simulated_confirmed ELSE 0 END),0) AS lab_simulated_confirmed
+FROM cohorts m LEFT JOIN hqse_funnel_session_flags f ON f.test=m.test GROUP BY m.mode)
+SELECT * FROM totals;
+
+CREATE VIEW hqse_funnel_session_flags AS
+SELECT s.id AS session_id, s.test AS test,
+EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(s.answers) THEN s.answers ELSE '{}' END) j WHERE j.key IN ('emotion_before','emotion_after','thought_before','goal','words_before','words_after','resources','people_after','hours','action_after') AND j.type='text' AND length(j.value)>0) AS answered_any,
+((SELECT COUNT(DISTINCT j.key) FROM json_each(CASE WHEN json_valid(s.answers) THEN s.answers ELSE '{}' END) j WHERE j.key IN ('emotion_before','emotion_after','thought_before','goal','words_before','words_after','resources','people_after','hours','action_after') AND j.type='text' AND length(j.value)>0)=10) AS answered_all,
+EXISTS(SELECT 1 FROM hqse_funnel_touchpoints x WHERE x.session_id=s.id AND x.kind='profile_generated') AS profile_generated,
+EXISTS(SELECT 1 FROM document_review d WHERE d.session_id=s.id AND d.dossier_served=1) AS dossier_served,
+EXISTS(SELECT 1 FROM document_review d WHERE d.session_id=s.id AND d.dossier_served=1 AND d.privacy_ack IS NOT NULL) AS dossier_acknowledged,
+EXISTS(SELECT 1 FROM hqse_funnel_touchpoints x WHERE x.session_id=s.id AND x.kind='offer_preview_generated') AS offer_preview_generated,
+EXISTS(SELECT 1 FROM candidate_contacts c WHERE c.session_id=s.id) AS contact_recorded,
+EXISTS(SELECT 1 FROM applications a WHERE a.session_id=s.id) AS application_recorded,
+EXISTS(SELECT 1 FROM lab_contracts c WHERE c.session_id=s.id) AS lab_draft,
+EXISTS(SELECT 1 FROM lab_acceptances c WHERE c.session_id=s.id AND c.kind='TEST_ONLY') AS lab_accepted,
+EXISTS(SELECT 1 FROM hqse_lab_payment_cases c WHERE c.session_id=s.id) AS lab_payment_case,
+EXISTS(SELECT 1 FROM hqse_lab_payment_receipts c WHERE c.session_id=s.id) AS lab_receipt,
+EXISTS(SELECT 1 FROM hqse_lab_payment_cases c WHERE c.session_id=s.id AND c.status='simulated_confirmed') AS lab_simulated_confirmed,
+EXISTS(SELECT 1 FROM payment_requests p WHERE p.session_id=s.id AND p.verified IS NOT NULL) AS payment_verification_recorded,
+EXISTS(SELECT 1 FROM enrollments c WHERE c.session_id=s.id) AS enrollment_recorded
+FROM sessions s WHERE s.test IN (0,1);

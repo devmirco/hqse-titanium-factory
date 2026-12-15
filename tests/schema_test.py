@@ -58,4 +58,16 @@ class SchemaTests(unittest.TestCase):
         self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
         for table in ('hqse_lab_payment_cases','hqse_lab_payment_receipts','hqse_lab_payment_events'):
             self.assertEqual(self.db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0],0)
+    def test_conversion_metrics_distinguish_test_and_commercial(self):
+        import json
+        s=self.candidate(902)
+        answers={k:'synthetic' for k in ('emotion_before','emotion_after','thought_before','goal','words_before','words_after','resources','people_after','hours','action_after')}
+        self.db.execute("UPDATE sessions SET answers=? WHERE id=?",(json.dumps(answers),s))
+        for _ in range(2):
+            self.db.execute("INSERT OR IGNORE INTO hqse_funnel_touchpoints(session_id,kind) VALUES(?,'profile_generated')",(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_funnel_touchpoints WHERE session_id=?",(s,)).fetchone()[0],1)
+        self.assertEqual(self.db.execute("SELECT sessions,answered_all,profile_generated,enrollment_recorded FROM hqse_funnel_current_metrics WHERE mode='test'").fetchone(),(1,1,1,0))
+        self.assertEqual(self.db.execute("SELECT sessions,answered_all,profile_generated,enrollment_recorded FROM hqse_funnel_current_metrics WHERE mode='commercial'").fetchone(),(0,0,0,0))
+        self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_funnel_touchpoints").fetchone()[0],0)
 if __name__=='__main__': unittest.main(verbosity=2)
