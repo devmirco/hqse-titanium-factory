@@ -12,7 +12,9 @@ assert.equal(health.offerMode,'web-only');
 for(let n=1;n<=24;n++){let p=await (await get('/api/turbo/pricing?n='+n)).json();assert.equal(p.installments,n);assert.equal(p.initialCents+p.regularCount*p.regularCents+p.lastCents,499700);assert.equal(p.commercialEnrollmentEnabled,false);}
 assert.equal((await fetch(origin+'/api/document/offer',{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,404);
 console.log('Live TURBO pricing 24/24 and web-only offer guard verified; version '+health.version);
-assert.equal(health.faqCount,100);assert.equal(health.catalogHours,300);assert.equal(health.syntheticPaymentLab,true);assert.equal(health.version,JSON.parse(await readFile(new URL('../release.json',import.meta.url),'utf8')).version);assert.equal(health.publicCopyVersion,'2');assert.equal(health.adminSummary,'read-only');assert.equal(health.customerEntryPoints,3);
+assert.equal(health.faqCount,100);assert.equal(health.catalogHours,300);assert.equal(health.syntheticPaymentLab,true);assert.equal(health.version,JSON.parse(await readFile(new URL('../release.json',import.meta.url),'utf8')).version);assert.equal(health.publicCopyVersion,'2');assert.equal(health.adminSummary,'read-only');assert.equal(health.customerEntryPoints,3);assert.equal(health.syntheticApplicationLab,true);
+const candidatePage=await (await get('/candidatura-test')).text();assert.match(candidatePage,/SOLO COLLAUDO/);assert.equal((candidatePage.match(/<select /g)||[]).length,4);verifyPublicCopy(candidatePage,'live candidate page');const candidateScript=await (await get('/candidate-lab.js')).text();new Script(candidateScript);verifyPublicCopy(candidateScript,'live candidate script');
+const anonymousCandidate=await fetch(origin+'/api/lab/application/status',{cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(anonymousCandidate.status,401);
 const admin=await (await get('/admin')).text();assert.match(admin,/type="password"/);assert.match(admin,/sola lettura/);new Script(await (await get('/admin-view.js')).text());
 const denied=await fetch(origin+'/api/admin/summary',{cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(denied.status,401);assert.equal(denied.headers.get('cache-control'),'no-store');const unauth=await denied.json();assert.equal(Object.keys(unauth).length,1);const invalid=await fetch(origin+'/api/admin/summary',{headers:{Authorization:'Bearer '+'0'.repeat(64)},cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(invalid.status,401);
 const applyPage=await (await get('/candidatura')).text();assert.match(applyPage,/Candidature commerciali non ancora aperte/);assert.doesNotMatch(applyPage,/<form/);verifyPublicCopy(applyPage,'live admission');
@@ -30,6 +32,10 @@ await post('/api/start',{},403,false);
 try{
   const start=await post('/api/start',{});cookie=start.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^hqse=[a-f0-9-]{36}$/);
   await post('/api/answer',{key:'unknown_field',value:'synthetic'},400);
+  const candidateInput={requestKind:'future_application',availability:'5to10',requirements:'to_verify',contactPreference:'written',ack:true};
+  await post('/api/lab/application/submit',candidateInput,403,false);
+  await post('/api/lab/application/submit',candidateInput,409);
+  await post('/api/lab/application/submit',{...candidateInput,email:'fixture@example.invalid'},400);
   await post('/api/answer',{key:questions[0][0],value:'not an allowed option'},400);
   const empty=await (await post('/api/start',{})).json();assert.equal(Object.keys(empty.answers).length,0);
   for(const [key,,opts] of questions){const a=await (await post('/api/answer',{key,value:opts[0]})).json();assert.equal(a.answers[key],opts[0]);}
@@ -41,6 +47,12 @@ try{
   console.log('Live validated answer allowlist, persistence, resumed edits and all professional profile dimensions');
 verifyPublicCopy(JSON.stringify(profile),'live profile');
   const preview=await (await get('/api/turbo/offer-preview')).json();verifyPublicCopy(JSON.stringify(preview),'live personalized proposal');console.log('Public language verified on current live pages, scripts and API output');assert.equal(preview.preview,true);assert.equal(preview.documentMode,'web');assert.equal(preview.bonuses.length,7);assert.equal(preview.includedServices.reduce((s,x)=>s+x.estimatedCents,0),1034300);assert.equal(preview.bonusDetails.reduce((s,x)=>s+x.estimatedCents,0),263000);assert.equal(preview.bonusDetails.length,7);assert.equal(preview.mentoring.hours,12);assert.equal(preview.mentoring.months,3);assert.equal(preview.professionalRoadmapMonths,36);assert.equal(preview.faqCount,100);assert.equal(preview.commercialEnrollmentEnabled,false);
+  const beforeCandidate=await(await get('/api/lab/application/status')).json();assert.equal(beforeCandidate.orientationComplete,true);assert.equal(beforeCandidate.application,null);
+  const candidate=await(await post('/api/lab/application/submit',candidateInput)).json();assert.equal(candidate.test,true);assert.equal(candidate.realApplication,false);assert.equal(candidate.commercialEnrollmentEnabled,false);assert.equal(candidate.application.status,'submitted_test');assert.match(candidate.application.reference,/^HQSE-TEST-[A-F0-9]{24}$/);
+  const same=await(await post('/api/lab/application/submit',candidateInput)).json();assert.deepEqual(same.application,candidate.application);await post('/api/lab/application/submit',{...candidateInput,availability:'over10'},409);
+  const ownCookie=cookie;cookie='';try{const other=await post('/api/start',{});cookie=other.headers.get('set-cookie').split(';')[0];const isolated=await(await get('/api/lab/application/status')).json();assert.equal(isolated.application,null);assert.equal(isolated.orientationComplete,false);await post('/api/lab/application/withdraw',{ack:true},404);}finally{if(cookie)await post('/api/delete',{});cookie=ownCookie;}
+  const withdrawn=await(await post('/api/lab/application/withdraw',{ack:true})).json();assert.equal(withdrawn.application.status,'withdrawn_test');assert.equal(withdrawn.application.reference,candidate.application.reference);const withdrawnAgain=await(await post('/api/lab/application/withdraw',{ack:true})).json();assert.equal(withdrawnAgain.application.withdrawn,withdrawn.application.withdrawn);await post('/api/lab/application/submit',candidateInput,409);
+  console.log('Live candidate lab: complete orientation, explicit test request, stable reference, immutable choices, session isolation and withdrawal verified');
   await post('/api/complete',{},409);
   for(const n of [1,24]){const d=await (await post('/api/lab/draft',{n})).json();assert.equal(d.sha,createHash('sha256').update(d.text).digest('hex'));const a=await (await post('/api/lab/accept',{sha:d.sha,ack:true,specific:true})).json();assert.equal(a.test,true);assert.equal(a.identityVerified,false);if(n===24){
     const sha=d.sha, endpoint='/api/lab/payment/';
