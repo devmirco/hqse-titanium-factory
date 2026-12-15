@@ -150,4 +150,97 @@ async function p2Fetch(r,e,ctx){
  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.11.0-turbo",faqCount:100,catalogHours:300});
  return res;
 }
-export default {fetch:p2Fetch,scheduled:hqseFactoryScheduled};
+
+
+const P3_LAB_PAGE="<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>HQSE · Laboratorio contratto e pagamento</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.6 system-ui,sans-serif}main{max-width:860px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section,pre{background:#fff;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}button,a.action{display:inline-block;background:#6042b3;color:white;border:0;border-radius:12px;padding:12px 16px;font:inherit;min-height:44px;cursor:pointer;margin:8px 0;text-decoration:none}button:disabled{opacity:.55;cursor:not-allowed}input[type=range]{width:100%}input[type=file]{font:inherit;max-width:100%;margin:12px 0}label{display:block;margin:10px 0}.notice{border-left:4px solid #b66b09;background:#fff8e8;padding:14px}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}</style></head><body><main><div class=\"rain\"></div><p><a href=\"/\">Torna alla Super App</a> · <a href=\"/orientamento\">Catalogo e FAQ</a></p><h1>Laboratorio TITANIUM</h1><p class=\"notice\"><strong>SOLO TEST.</strong> Identità sintetica, nessuna sottoscrizione reale, nessun bonifico, nessun posto assegnato. Non inserire dati personali e non caricare ricevute reali.</p><section><h2>1. Bozza e piano</h2><label for=\"rate\">Rate successive da 1 a 24</label><input id=\"rate\" type=\"range\" min=\"1\" max=\"24\" step=\"1\" value=\"24\"><p id=\"price\"></p><button id=\"generate\">Genera bozza non sottoscrivibile</button><pre id=\"doc\" aria-label=\"Bozza contrattuale\"></pre><h2>2. Accettazione sintetica</h2><label><input id=\"ack\" type=\"checkbox\"> Confermo esclusivamente la simulazione di sottoscrizione.</label><label><input id=\"specific\" type=\"checkbox\"> Ho esaminato separatamente sospensione, recesso e foro nella bozza.</label><button id=\"accept\" disabled>Registra accettazione e crea caso di test</button></section><section id=\"payment\" hidden><h2>3. Ricevuta sintetica</h2><p id=\"summary\"></p><a class=\"action\" id=\"fixtureDownload\" href=\"#\">Scarica PDF TEST ONLY</a><label for=\"fixtureFile\">Carica lo stesso PDF sintetico (massimo 8 KB)</label><input id=\"fixtureFile\" type=\"file\" accept=\"application/pdf\"><button id=\"upload\">Verifica e registra il PDF</button><h2>4. Conferma simulata</h2><button id=\"simulate\" disabled>Simula verifica positiva</button><details><summary>Scadenziario di esempio (non reale)</summary><ol id=\"schedule\"></ol></details></section><p id=\"status\" role=\"status\" aria-live=\"polite\"></p></main><script src=\"/lab.js\" defer></script></body></html>";
+function labPaymentPdf(ref){
+ const safe=String(ref).replace(/[^A-Z0-9-]/g,"");
+ const lines=["HQSE - TEST ONLY", "SYNTHETIC FILE - NOT A PAYMENT RECEIPT", "Reference: "+safe, "Initial amount: EUR 497.00 - SIMULATION", "No actual bank transfer. Do not use for payment."];
+ const stream="BT /F1 14 Tf 50 780 Td "+lines.map((l,i)=>(i?"0 -24 Td ":"")+"("+l+") Tj").join("\n")+"\nET\n";
+ const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream"];
+ let pdf="%PDF-1.4\n",offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(pdf.length);pdf+=(i+1)+" 0 obj\n"+objects[i]+"\nendobj\n"}const xref=pdf.length;pdf+="xref\n0 "+offsets.length+"\n0000000000 65535 f \n"+offsets.slice(1).map(x=>String(x).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size "+offsets.length+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";return new TextEncoder().encode(pdf)
+}
+async function labPaymentRead(r,limit){
+ const declared=r.headers.get("Content-Length");
+ if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>limit))return null;
+ if(!r.body)return new Uint8Array();
+ const reader=r.body.getReader(),out=new Uint8Array(limit);let off=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;if(off+value.length>limit){await reader.cancel();return null}out.set(value,off);off+=value.length}return out.slice(0,off)}finally{reader.releaseLock()}
+}
+async function labPaymentCase(db,id,sha){
+ return await db.prepare("SELECT c.reference,c.installments,c.status,c.created,c.simulated,(SELECT z.sha FROM hqse_lab_payment_receipts z WHERE z.session_id=c.session_id AND z.contract_sha=c.contract_sha) AS receipt_hash FROM hqse_lab_payment_cases c WHERE c.session_id=? AND c.contract_sha=?").bind(id,sha).first()
+}
+function labPaymentView(c,sha){
+ const p=turboPlan(c.installments);
+ if(!p)throw Error("Invalid stored plan");
+ const schedule=Array.from({length:p.installments},(_,i)=>({number:i+1,dueDate:new Date(Date.UTC(2027,i,5)).toISOString().slice(0,10),amountCents:i===p.installments-1?p.lastCents:p.regularCents}));
+ return {test:true,identityVerified:false,commercialEnrollmentEnabled:false,realPayment:false,realEnrollment:false,contractSha:sha,reference:c.reference,status:c.status,created:c.created,simulatedAt:c.simulated||null,receiptSha:c.receipt_hash||null,plan:p,schedule,scheduleNotice:"Date di esempio per collaudo; nessuna scadenza reale.",fixtureOnly:true}
+}
+async function labPaymentApi(r,e){
+ const u=new URL(r.url),action=u.pathname.split("/").pop(),db=e.DB;
+ if(!["create","status","fixture","receipt","simulate"].includes(action))return json({error:"Percorso non trovato"},404);
+ const get=action==="status"||action==="fixture";
+ if(r.method!==(get?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(!get&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ let sha,b={};
+ if(get||action==="receipt")sha=u.searchParams.get("sha");
+ else{
+  if(!(r.headers.get("Content-Type")||"").toLowerCase().startsWith("application/json"))return json({error:"JSON richiesto"},415);
+  const bytes=await labPaymentRead(r,512);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+  try{b=JSON.parse(new TextDecoder().decode(bytes))}catch{return json({error:"JSON non valido"},400)}
+  if(!b||typeof b!=="object"||Array.isArray(b))return json({error:"Dati non validi"},400);sha=b.sha;
+ }
+ if(typeof sha!=="string"||!/^[a-f0-9]{64}$/.test(sha))return json({error:"Riferimento contrattuale non valido"},400);
+ if(action==="create"){
+  const accepted=await db.prepare("SELECT c.installments FROM lab_contracts c JOIN lab_acceptances a ON a.session_id=c.session_id AND a.sha=c.sha WHERE c.session_id=? AND c.sha=? AND a.kind='TEST_ONLY'").bind(s.id,sha).first();
+  if(!accepted||!turboPlan(accepted.installments))return json({error:"Accettazione contrattuale sintetica richiesta"},409);
+  const reference="HQSE-TEST-"+(await hashHex(new TextEncoder().encode(s.id+":"+sha))).slice(0,24).toUpperCase();
+  await db.batch([db.prepare("INSERT OR IGNORE INTO hqse_lab_payment_cases(session_id,contract_sha,reference,installments) VALUES(?,?,?,?)").bind(s.id,sha,reference,accepted.installments),db.prepare("INSERT OR IGNORE INTO hqse_lab_payment_events(session_id,contract_sha,kind) SELECT session_id,contract_sha,'created' FROM hqse_lab_payment_cases WHERE session_id=? AND contract_sha=?").bind(s.id,sha)]);
+  const c=await labPaymentCase(db,s.id,sha);if(!c||c.reference!==reference)return json({error:"Impossibile creare il caso di test"},409);return json(labPaymentView(c,sha));
+ }
+ const c=await labPaymentCase(db,s.id,sha);if(!c)return json({error:"Caso sintetico non trovato"},404);
+ if(action==="status")return json(labPaymentView(c,sha));
+ if(action==="fixture")return new Response(labPaymentPdf(c.reference),{headers:{...H,"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=\"HQSE-TEST-ONLY.pdf\"","X-Content-Type-Options":"nosniff"}});
+ if(action==="receipt"){
+  if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/pdf")return json({error:"Solo PDF sintetico del laboratorio"},415);
+  const bytes=await labPaymentRead(r,8192);if(!bytes)return json({error:"File troppo grande per il laboratorio"},413);
+  const expected=labPaymentPdf(c.reference),digest=await hashHex(bytes),wanted=await hashHex(expected);
+  if(bytes.length!==expected.length||digest!==wanted)return json({error:"File rifiutato: usare esclusivamente il PDF sintetico generato per questo caso. Nessun documento reale viene memorizzato."},422);
+  await db.batch([db.prepare("INSERT OR IGNORE INTO hqse_lab_payment_receipts(session_id,contract_sha,sha,bytes) VALUES(?,?,?,?)").bind(s.id,sha,digest,bytes.buffer),db.prepare("UPDATE hqse_lab_payment_cases SET status='receipt_received' WHERE session_id=? AND contract_sha=? AND status='created' AND EXISTS(SELECT 1 FROM hqse_lab_payment_receipts z WHERE z.session_id=? AND z.contract_sha=? AND z.sha=?)").bind(s.id,sha,s.id,sha,digest),db.prepare("INSERT OR IGNORE INTO hqse_lab_payment_events(session_id,contract_sha,kind) SELECT session_id,contract_sha,'receipt_received' FROM hqse_lab_payment_cases WHERE session_id=? AND contract_sha=? AND status IN ('receipt_received','simulated_confirmed')").bind(s.id,sha)]);
+  return json(labPaymentView(await labPaymentCase(db,s.id,sha),sha));
+ }
+ if(action==="simulate"){
+  if(b.confirm!==true||!c.receipt_hash||!["receipt_received","simulated_confirmed"].includes(c.status))return json({error:"Ricevuta sintetica e conferma esplicita richieste"},409);
+  await db.batch([db.prepare("UPDATE hqse_lab_payment_cases SET status='simulated_confirmed',simulated=CURRENT_TIMESTAMP WHERE session_id=? AND contract_sha=? AND status='receipt_received' AND EXISTS(SELECT 1 FROM hqse_lab_payment_receipts z WHERE z.session_id=? AND z.contract_sha=?)").bind(s.id,sha,s.id,sha),db.prepare("INSERT OR IGNORE INTO hqse_lab_payment_events(session_id,contract_sha,kind) SELECT session_id,contract_sha,'simulated_confirmed' FROM hqse_lab_payment_cases WHERE session_id=? AND contract_sha=? AND status='simulated_confirmed'").bind(s.id,sha)]);
+  return json(labPaymentView(await labPaymentCase(db,s.id,sha),sha));
+ }
+ return json({error:"Operazione sconosciuta"},404)
+}
+function labPaymentClient(){
+ const $=id=>document.getElementById(id),price=$("price"),rate=$("rate"),doc=$("doc"),status=$("status"),file=$("fixtureFile"),ack=$("ack"),specific=$("specific"),accept=$("accept"),generate=$("generate"),payment=$("payment"),download=$("fixtureDownload"),upload=$("upload"),simulate=$("simulate"),summary=$("summary"),schedule=$("schedule");let sha=null,busy=false;
+ const fmt=c=>(c/100).toLocaleString("it-IT",{style:"currency",currency:"EUR"});
+ const note=t=>status.textContent=t;
+ async function api(path,body,raw){const options={cache:"no-store"};if(body!==undefined){options.method="POST";options.headers={"Content-Type":raw?"application/pdf":"application/json"};options.body=raw?body:JSON.stringify(body)}const r=await fetch(path,options);let j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non riuscita");return j}
+ const endpoint=(action)=>"/api/lab/payment/"+action;
+ function updatePrice(){const n=Number(rate.value),m=Math.floor(450000/n),last=450000-m*(n-1);price.textContent=fmt(49700)+" iniziali + "+(n-1)+" × "+fmt(m)+" + ultima "+fmt(last)+" · totale "+fmt(499700)+" · solo test";sha=null;doc.textContent="";ack.checked=false;specific.checked=false;accept.disabled=true;payment.hidden=true;note("");}
+ function render(v){summary.textContent="Riferimento "+v.reference+" · Stato: "+({created:"Caso creato",receipt_received:"Ricevuta sintetica registrata",simulated_confirmed:"Conferma SIMULATA"}[v.status]||v.status)+(v.receiptSha?" · SHA-256 "+v.receiptSha:"");schedule.replaceChildren();for(const p of v.schedule){let li=document.createElement("li");li.textContent=p.number+" · "+p.dueDate+" · "+fmt(p.amountCents);schedule.append(li)}download.href=endpoint("fixture")+"?sha="+encodeURIComponent(sha);simulate.disabled=!v.receiptSha||v.status==="simulated_confirmed";payment.hidden=false}
+ async function action(fn){if(busy)return;busy=true;generate.disabled=true;rate.disabled=true;note("");try{await fn()}catch(err){note(err.message)}finally{busy=false;generate.disabled=false;rate.disabled=false}}
+ rate.oninput=updatePrice;generate.onclick=()=>action(async()=>{updatePrice();await api("/api/start",{});const d=await api("/api/lab/draft",{n:Number(rate.value)});sha=d.sha;doc.textContent=d.text;accept.disabled=false;note("Bozza non sottoscrivibile generata.")});
+ accept.onclick=()=>action(async()=>{if(!sha||!ack.checked||!specific.checked)throw Error("Conferma entrambe le dichiarazioni di test.");await api("/api/lab/accept",{sha,ack:true,specific:true});const v=await api(endpoint("create"),{sha});render(v);note("Accettazione sintetica registrata. Scarica il PDF di prova, poi carica lo stesso file.")});
+ upload.onclick=()=>action(async()=>{if(!sha||!file.files.length)throw Error("Seleziona il PDF sintetico scaricato da questo caso.");const f=file.files[0];if(f.size>8192)throw Error("Il file supera il limite del laboratorio.");const v=await api(endpoint("receipt")+"?sha="+encodeURIComponent(sha),f,true);render(v);file.value="";note("Integrità del PDF sintetico verificata e registrata.")});
+ simulate.onclick=()=>action(async()=>{if(!sha||!confirm("Confermare esclusivamente la simulazione? Nessun bonifico e nessuna iscrizione reale."))return;const v=await api(endpoint("simulate"),{sha,confirm:true});render(v);note("Collaudo completato: nessuna riscossione, nessuna iscrizione, nessuna email reale.")});
+ updatePrice();
+}
+async function p3Fetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ try{
+  if(r.method==="GET"&&p==="/laboratorio")return html(P3_LAB_PAGE);
+  if(r.method==="GET"&&p==="/lab.js")return new Response("("+labPaymentClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+  if(p.startsWith("/api/lab/payment/"))return await labPaymentApi(r,e);
+  const res=await p2Fetch(r,e,ctx);
+  if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.12.0-turbo",syntheticPaymentLab:true,commercialEnrollmentEnabled:false});
+  return res;
+ }catch(err){return json({error:"Operazione di collaudo non riuscita"},500)}
+}
+export default {fetch:p3Fetch,scheduled:hqseFactoryScheduled};

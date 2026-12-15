@@ -42,4 +42,20 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual((a.rowcount,b.rowcount),(1,0))
         self.assertEqual(self.db.execute("UPDATE hqse_swarm_mutex SET holder=NULL WHERE name='mutation' AND holder='B'").rowcount,0)
         self.assertEqual(self.db.execute("UPDATE hqse_swarm_mutex SET holder=NULL WHERE name='mutation' AND holder='A'").rowcount,1)
+    def test_synthetic_payment_foreign_keys_and_cascade(self):
+        s=self.candidate(901)
+        sha='a'*64
+        self.db.execute("INSERT INTO lab_contracts(session_id,sha,body,installments) VALUES(?,?,?,24)",(s,sha,'TEST'))
+        self.db.execute("INSERT INTO hqse_lab_payment_cases(session_id,contract_sha,reference,installments) VALUES(?,?,?,24)",(s,sha,'HQSE-TEST-1'))
+        self.db.execute("INSERT INTO hqse_lab_payment_receipts(session_id,contract_sha,sha,bytes) VALUES(?,?,?,?)",(s,sha,'b'*64,b'TEST'))
+        self.db.execute("INSERT INTO hqse_lab_payment_events(session_id,contract_sha,kind) VALUES(?,?,'created')",(s,sha))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_payment_events(session_id,contract_sha,kind) VALUES(?,?,'created')",(s,sha))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_payment_receipts SET bytes=?",(b'x'*8193,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_payment_cases SET status='real_confirmed'")
+        self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
+        for table in ('hqse_lab_payment_cases','hqse_lab_payment_receipts','hqse_lab_payment_events'):
+            self.assertEqual(self.db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0],0)
 if __name__=='__main__': unittest.main(verbosity=2)

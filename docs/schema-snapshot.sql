@@ -21,6 +21,8 @@ CREATE TABLE enrollments (session_id TEXT PRIMARY KEY REFERENCES applications(se
 
 CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, kind TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
 
+CREATE TABLE hqse_drive_move_log (run_id TEXT NOT NULL,file_id TEXT NOT NULL,name TEXT NOT NULL,old_parent TEXT NOT NULL,new_parent TEXT NOT NULL,sha TEXT,size TEXT,reason TEXT NOT NULL,status TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(run_id,file_id));
+
 CREATE TABLE hqse_factory_config(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated TEXT DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE hqse_factory_cron(scheduled_ms INTEGER NOT NULL,cron TEXT NOT NULL,source TEXT NOT NULL CHECK(source IN ('cron','probe')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,task_total INTEGER NOT NULL,verified INTEGER NOT NULL,blocked INTEGER NOT NULL,failed INTEGER NOT NULL,pending INTEGER NOT NULL,claimed INTEGER NOT NULL,missing_evidence INTEGER NOT NULL,invalid_deps INTEGER NOT NULL,stale_lock INTEGER NOT NULL,capacity INTEGER NOT NULL,enrollments INTEGER NOT NULL,cohort_active INTEGER NOT NULL,pending_email INTEGER NOT NULL,PRIMARY KEY(scheduled_ms,cron,source));
@@ -28,6 +30,12 @@ CREATE TABLE hqse_factory_cron(scheduled_ms INTEGER NOT NULL,cron TEXT NOT NULL,
 CREATE TABLE hqse_factory_repo_files(path TEXT PRIMARY KEY,content TEXT NOT NULL,sha TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE hqse_factory_source_snapshots(sha TEXT PRIMARY KEY,source TEXT NOT NULL,version TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP);
+
+CREATE TABLE hqse_lab_payment_cases(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,installments INTEGER NOT NULL CHECK(installments BETWEEN 1 AND 24),status TEXT NOT NULL DEFAULT 'created' CHECK(status IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,simulated TEXT,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES lab_contracts(session_id,sha) ON DELETE CASCADE);
+
+CREATE TABLE hqse_lab_payment_events(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha,kind),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
+
+CREATE TABLE hqse_lab_payment_receipts(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,sha TEXT NOT NULL,bytes BLOB NOT NULL CHECK(length(bytes)<=8192),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_swarm_mutex(name TEXT PRIMARY KEY,holder TEXT,acquired TEXT);
 
