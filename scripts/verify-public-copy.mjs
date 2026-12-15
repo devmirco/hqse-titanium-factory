@@ -11,4 +11,4 @@ export function verifyPublicCopy(s,label='public content'){
  }
 }
 async function scan(dir){for(const e of await readdir(dir,{withFileTypes:true})){const p=join(dir,e.name);if(e.isDirectory())await scan(p);else if(/\.(?:mjs|js|json|md|sql|py|yml|html|txt)$/.test(e.name))verifyPublicCopy(await readFile(p,'utf8'),p);}}
-if(process.argv[1]?.endsWith('verify-public-copy.mjs')){for(const d of ['src','docs','tests'])await scan(d);for(const f of ['README.md','AGENTS.md','release.json'])verifyPublicCopy(await readFile(f,'utf8'),f);console.log('Public terminology check passed.');}
+if(process.argv[1]?.endsWith('verify-public-copy.mjs')){for(const d of ['src','docs','tests','scripts','.github'])await scan(d);for(const f of ['README.md','AGENTS.md','release.json'])verifyPublicCopy(await readFile(f,'utf8'),f);console.log('Public terminology check passed.');}

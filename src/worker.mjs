@@ -302,7 +302,7 @@ async function load(){
 }
 $("loginForm").onsubmit=e=>{e.preventDefault();if(busy)return;key=$("key").value.trim();$("key").value="";if(!/^[a-f0-9]{64}$/.test(key)){lock("Formato della chiave non valido.");return;}void load();};
 $("refresh").onclick=()=>void load();$("logout").onclick=()=>lock();
-window.addEventListener("pagehide",()=>{key="";generation++;});
+window.addEventListener("pagehide",()=>{lock("Pannello bloccato.");});
 }
 async function adminSummaryApi(r,e){
  if(r.method!=="GET")return json({error:"Metodo non consentito"},405);

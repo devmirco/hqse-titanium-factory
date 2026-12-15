@@ -14,6 +14,8 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    outputs:
+      live_smoke_ready: ${{ steps.release_gate.outputs.ready }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -24,9 +26,11 @@ jobs:
       - run: node scripts/verify-public-copy.mjs
       - run: node --test tests/*.test.mjs
       - run: python3 tests/schema_test.py
+      - id: release_gate
+        run: node -e "const fs=require('node:fs');const m=JSON.parse(fs.readFileSync('release.json','utf8'));fs.appendFileSync(process.env.GITHUB_OUTPUT,'ready='+(m.liveSmokeReady===true)+'\\n')"
   live-smoke:
     needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.verify.outputs.live_smoke_ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
