@@ -9,6 +9,16 @@ async function get(path){let r=await fetch(origin+path,{cache:'no-store',signal:
 async function post(path,data,expected=200,sendOrigin=true){let r=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(sendOrigin?{Origin:origin}:{}),...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});assert.equal(r.status,expected,path);return r;}
 let health=await (await get('/health')).json();assert.equal(health.environment,'staging');assert.equal(health.enrollmentEnabled,false);assert.equal(health.capacity,30);
 assert.equal(health.offerMode,'web-only');
+assert.equal(health.syntheticArchive,true);assert.equal(health.archiveRole,'case_auditor');
+const archivePage=await(await get('/admin/fascicoli')).text();assert.match(archivePage,/sola lettura/);assert.match(archivePage,/chiave dedicata/);verifyPublicCopy(archivePage,'live synthetic archive');const archiveJs=await(await get('/admin-archive.js')).text();new Script(archiveJs);assert.doesNotMatch(archiveJs,/localStorage|sessionStorage/);assert.match(archiveJs,/pagehide/);
+for(const route of ['/api/admin/archive/list','/api/admin/archive/case?reference=HQSE-TEST-AAAAAAAAAAAAAAAAAAAAAAAA','/api/admin/archive/receipt?reference=HQSE-TEST-AAAAAAAAAAAAAAAAAAAAAAAA']){
+ const rr=await fetch(origin+route,{cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(rr.status,401);assert.equal(rr.headers.get('Cache-Control'),'no-store');
+ const denied=await fetch(origin+route,{headers:{Authorization:'Bearer '+'0'.repeat(64)},cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(denied.status,401);
+}
+await post('/api/admin/archive/list',{},405);
+assert.match(await(await get('/admin')).text(),/href="\/admin\/fascicoli"/);
+console.log('Live dedicated archive shell, invalid and anonymous grants denied, no-store, read-only and navigation verified');
+
 assert.equal(health.relationshipLab,true);assert.equal(health.syntheticPreviewOutbox,true);assert.equal(health.realEmailDelivery,false);
 const relationshipPage=await(await get('/relazione-test')).text();assert.match(relationshipPage,/Nessun contatto reale/);verifyPublicCopy(relationshipPage,'live relationship');new Script(await(await get('/relazione-test.js')).text());
 assert.equal((await fetch(origin+'/api/lab/relationship/status',{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,401);
