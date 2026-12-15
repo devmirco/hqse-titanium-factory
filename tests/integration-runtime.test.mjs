@@ -157,6 +157,7 @@ test('real HTTP Worker and SQLite: concurrent reservation requests cap at 30 and
 });
 
 test('real Worker and SQLite: mutation limits, malformed streamed bodies, security denial and cleanup after budget exhaustion',async t=>{
+  const minute=Date.now();t.mock.method(Date,'now',()=>minute);
   const db=createTestDatabase();t.after(()=>db.close());const c=createClient(db.env);await checked(c,'/api/start',{});
   const sha='a'.repeat(64),path='/api/lab/payment/create';
   const burst=await Promise.all(Array.from({length:15},()=>c.json(path,{body:{sha}})));

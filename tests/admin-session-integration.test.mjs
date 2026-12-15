@@ -46,6 +46,7 @@ test('admin session cannot outlive shorter grant or be extended, and rejects exp
 });
 
 test('admin login brute-force budget, malformed payloads, CSRF, duplicate cookies and URL credentials fail closed',async t=>{
+  const minute=Date.now();t.mock.method(Date,'now',()=>minute);
   const db=createTestDatabase();t.after(()=>db.close());const c=createClient(db.env),g=issueGrant(db.sqlite,'viewer');
   for(const [body,headers,status] of [
     [{role:'viewer',token:g.token},{Origin:'https://unrelated.invalid'},403],

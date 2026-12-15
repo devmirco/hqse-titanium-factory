@@ -17,6 +17,12 @@ const login=(client,grant)=>checked(client,prefix+'login',{role:grant.role,token
 
 test('real admin authentication: all three scoped roles, secure cookie, hashed storage and positive protected reads',async t=>{
   const db=createTestDatabase();t.after(()=>db.close());
+  const insertChanges=[],batch=db.DB.batch;
+  db.DB.batch=async statements=>{
+    const result=await batch(statements);
+    statements.forEach((statement,index)=>{if(statement.sql.includes('INSERT INTO hqse_admin_sessions'))insertChanges.push(result[index].meta.changes);});
+    return result;
+  };
   for(let i=0;i<roles.length;i++){
     const grant=issueGrant(db.sqlite,roles[i]),client=createCookieClient(db.env),response=await login(client,grant);
     const setCookie=response.headers.get('Set-Cookie');
@@ -35,6 +41,10 @@ test('real admin authentication: all three scoped roles, secure cookie, hashed s
     for(let j=0;j<endpoints.length;j++)await checked(client,endpoints[j],undefined,i===j?200:401);
     grant.revoke();await checked(client,prefix+'status',undefined,401);
   }
+  // Production regression: the session insert also appends its audit event.
+  // D1 therefore reports two changes; a successful login must not require one.
+  assert.deepEqual(insertChanges,[2,2,2]);
+  assert.equal((await db.DB.prepare('SELECT COUNT(*) n FROM hqse_admin_sessions').all()).meta.changes,0);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM enrollments').get().n,0);
 });
 
@@ -112,6 +122,7 @@ test('real admin authentication: rejected input, origin, methods, duplicate cook
 });
 
 test('real admin authentication: login throttle is bounded, separate by source, and never blocks logout',async t=>{
+  const minute=Date.now();t.mock.method(Date,'now',()=>minute);
   const db=createTestDatabase();t.after(()=>db.close());const client=createCookieClient(db.env),grant=issueGrant(db.sqlite,'viewer');
   await login(client,grant);const failed={role:'viewer',token:'a'.repeat(64)};
   for(let i=0;i<9;i++)await checked(client,prefix+'login',failed,401);

@@ -1364,7 +1364,7 @@ async function hyperdriveFetch(r,e,ctx){
  if(r.method==="GET"&&p==="/masterclass-registration.js")return new Response("("+mcRegistrationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
  const bounded=await boundedMutation(r,e);if(bounded.response)return bounded.response;
  const res=await readerReleaseFetch(bounded.request,e,ctx);if(!res.ok||r.method!=="GET")return res;
- if(p==="/health")return json({...await res.json(),version:"0.29.0-cascade",releaseId:"hqse-029-cascade-20261215-c",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
+ if(p==="/health")return json({...await res.json(),version:"0.29.0-cascade",releaseId:"hqse-029-cascade-20261215-d",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
  if(p==="/masterclass")return html((await res.text()).replace("</main>",MC_REG_SECTION+'</main><script src="/masterclass-registration.js" defer></script>'));
  return res;
  }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
@@ -1445,11 +1445,11 @@ async function adminAuthApi(r,e){
   const policy=ADMIN_GRANTS[grant.role],token=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join(""),digest=await hashHex(new TextEncoder().encode(token)),oldToken=adminSessionToken(r);
   const statements=[];
   if(oldToken)statements.push(db.prepare("UPDATE hqse_admin_sessions SET revoked_at=unixepoch() WHERE token_hash=? AND revoked_at IS NULL").bind(await hashHex(new TextEncoder().encode(oldToken))));
-  statements.push(db.prepare("INSERT INTO hqse_admin_sessions(token_hash,grant_id,role,expires_at) SELECT ?,id,?,min(expires_at,unixepoch()+900) FROM "+policy.table+" WHERE id=? AND token_hash=?"+policy.where+" AND revoked_at IS NULL AND expires_at>unixepoch()").bind(digest,grant.role,grant.id,await hashHex(new TextEncoder().encode(body.token))));
+  statements.push(db.prepare("INSERT INTO hqse_admin_sessions(token_hash,grant_id,role,expires_at) SELECT ?,id,?,min(expires_at,unixepoch()+900) FROM "+policy.table+" WHERE id=? AND token_hash=?"+policy.where+" AND revoked_at IS NULL AND expires_at>unixepoch() RETURNING token_hash,grant_id,role").bind(digest,grant.role,grant.id,await hashHex(new TextEncoder().encode(body.token))));
   const written=await db.batch(statements),last=written[written.length-1];
-  if(last?.success!==true||last.meta?.changes!==1)return json({error:"Accesso non autorizzato o scaduto"},401,{"Set-Cookie":adminSessionCookie("",0)});
+  if(last?.success!==true||last.results?.length!==1||last.results[0].token_hash!==digest||last.results[0].grant_id!==grant.id||last.results[0].role!==grant.role)return json({error:"Accesso non autorizzato o scaduto"},401,{"Set-Cookie":adminSessionCookie("",0)});
   const active=await db.prepare(ADMIN_SESSION_SELECT).bind(digest).first();
-  if(!active)return json({error:"Accesso non autorizzato o scaduto"},401,{"Set-Cookie":adminSessionCookie("",0)});
+  if(!active||active.id!==grant.id||active.role!==grant.role||active.session_hash!==digest)return json({error:"Accesso non autorizzato o scaduto"},401,{"Set-Cookie":adminSessionCookie("",0)});
   const view=adminSessionView(active);
   return json(view,200,{"Set-Cookie":adminSessionCookie(token,view.sessionMaxAgeSeconds)});
  }catch{return json({error:"Accesso amministrativo temporaneamente non disponibile"},503)}

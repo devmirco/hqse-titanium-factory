@@ -15,6 +15,9 @@ export function createTestDatabase(filename = ':memory:', {seed = true} = {}) {
     for (let id=1; id<=130; id++) insert.run(id);
   }
   let fault = null;
+  // D1 reports changes from sqlite3_total_changes(), including trigger and
+  // cascade writes. A SELECT has zero changes, irrespective of the prior write.
+  const totalChanges=()=>Number(sqlite.prepare('SELECT total_changes() n').get().n);
   const normalize = value => value instanceof ArrayBuffer ? new Uint8Array(value) : typeof value === 'boolean' ? Number(value) : value;
   const guard = sql => {
     if (fault?.pattern.test(sql)) {
@@ -26,8 +29,8 @@ export function createTestDatabase(filename = ':memory:', {seed = true} = {}) {
     sql, params,
     bind(...args) {return statement(sql, args.map(normalize));},
     async first(column) {guard(sql);const row=sqlite.prepare(sql).get(...params) ?? null;return column === undefined || row === null ? row : row[column];},
-    async all() {guard(sql);const results=sqlite.prepare(sql).all(...params);return {success:true,results,meta:{changes:Number(sqlite.prepare('SELECT changes() n').get().n)}};},
-    async run() {guard(sql);const result=sqlite.prepare(sql).run(...params);return {success:true,results:[],meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};},
+    async all() {guard(sql);const before=totalChanges(),results=sqlite.prepare(sql).all(...params);return {success:true,results,meta:{changes:totalChanges()-before}};},
+    async run() {guard(sql);const before=totalChanges(),result=sqlite.prepare(sql).run(...params);return {success:true,results:[],meta:{changes:totalChanges()-before,last_row_id:Number(result.lastInsertRowid)}};},
     async raw() {const r=await this.all();return r.results.map(row=>Object.values(row));}
   });
   const DB = {
@@ -38,8 +41,9 @@ export function createTestDatabase(filename = ':memory:', {seed = true} = {}) {
         const out=[];
         for (const q of statements) {
           guard(q.sql);
+          const before=totalChanges();
           const results=sqlite.prepare(q.sql).all(...q.params);
-          out.push({success:true,results,meta:{changes:Number(sqlite.prepare('SELECT changes() n').get().n)}});
+          out.push({success:true,results,meta:{changes:totalChanges()-before}});
         }
         sqlite.exec('COMMIT');return out;
       } catch (error) {sqlite.exec('ROLLBACK');throw error;}

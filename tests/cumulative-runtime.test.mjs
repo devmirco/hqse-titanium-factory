@@ -38,6 +38,7 @@ test('real candidate sessions: safe cookie, reload persistence, expiry, new iden
 });
 
 test('real masterclass registration: idempotent previews, isolation, cancellation after throttle and final withdrawal',async t=>{
+  const minute=Date.now();t.mock.method(Date,'now',()=>minute);
   const db=createTestDatabase();t.after(()=>db.close());const candidate=createClient(db.env),other=createClient(db.env);
   for(const client of [candidate,other])await checked(client,'/api/start',{});
   const prefix='/api/lab/masterclass/';const empty=await checked(candidate,prefix+'status');assert.equal(empty.state,'none');
