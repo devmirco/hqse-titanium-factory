@@ -29,9 +29,17 @@ const questions=JSON.parse(app.match(/^\s*const Q=(\[.*?\]);/s)[1]);assert.equal
 await post('/api/start',{},403,false);
 try{
   const start=await post('/api/start',{});cookie=start.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^hqse=[a-f0-9-]{36}$/);
+  await post('/api/answer',{key:'unknown_field',value:'synthetic'},400);
+  await post('/api/answer',{key:questions[0][0],value:'not an allowed option'},400);
+  const empty=await (await post('/api/start',{})).json();assert.equal(Object.keys(empty.answers).length,0);
   for(const [key,,opts] of questions){const a=await (await post('/api/answer',{key,value:opts[0]})).json();assert.equal(a.answers[key],opts[0]);}
   const resume=await (await post('/api/start',{})).json();assert.equal(Object.keys(resume.answers).length,10);
-  const profile=await (await get('/api/profile')).json();assert.ok(profile);verifyPublicCopy(JSON.stringify(profile),'live profile');
+  const profile=await (await get('/api/profile')).json();assert.ok(profile);
+  const expected=Object.fromEntries(questions.map(x=>[x[0],x[2][0]]));
+  assert.equal(profile.result,expected.goal);assert.equal(profile.emotion,expected.emotion_after);assert.equal(profile.starting,expected.words_before);assert.equal(profile.obstacle,expected.thought_before);assert.ok(profile.plan.length>0);for(const field of ['resources','hours','people_after'])assert.ok(profile.resources.includes(expected[field]));assert.equal(profile.action,expected.action_after);
+  const changed=questions.find(x=>x[2].length>1);const modified=await (await post('/api/answer',{key:changed[0],value:changed[2][1]})).json();assert.equal(modified.answers[changed[0]],changed[2][1]);const resumed=await (await post('/api/start',{})).json();assert.equal(resumed.answers[changed[0]],changed[2][1]);assert.equal(Object.keys(resumed.answers).length,10);await post('/api/answer',{key:changed[0],value:changed[2][0]});
+  console.log('Live validated answer allowlist, persistence, resumed edits and all professional profile dimensions');
+verifyPublicCopy(JSON.stringify(profile),'live profile');
   const preview=await (await get('/api/turbo/offer-preview')).json();verifyPublicCopy(JSON.stringify(preview),'live personalized proposal');console.log('Public language verified on current live pages, scripts and API output');assert.equal(preview.preview,true);assert.equal(preview.documentMode,'web');assert.equal(preview.bonuses.length,7);assert.equal(preview.includedServices.reduce((s,x)=>s+x.estimatedCents,0),1034300);assert.equal(preview.bonusDetails.reduce((s,x)=>s+x.estimatedCents,0),263000);assert.equal(preview.bonusDetails.length,7);assert.equal(preview.mentoring.hours,12);assert.equal(preview.mentoring.months,3);assert.equal(preview.professionalRoadmapMonths,36);assert.equal(preview.faqCount,100);assert.equal(preview.commercialEnrollmentEnabled,false);
   await post('/api/complete',{},409);
   for(const n of [1,24]){const d=await (await post('/api/lab/draft',{n})).json();assert.equal(d.sha,createHash('sha256').update(d.text).digest('hex'));const a=await (await post('/api/lab/accept',{sha:d.sha,ack:true,specific:true})).json();assert.equal(a.test,true);assert.equal(a.identityVerified,false);if(n===24){
