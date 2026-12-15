@@ -62,3 +62,9 @@ jobs:
           node-version: '24'
       - run: node scripts/wait-for-release.mjs
       - run: node tests/live-smoke.mjs
+      - name: Prepare temporary private administration test material
+        run: node tests/live-admin-handshake.mjs prepare
+      - name: Verify temporary administrative authorization
+        run: node tests/live-admin-handshake.mjs verify-positive
+      - name: Verify administrative grant and session revocation
+        run: node tests/live-admin-handshake.mjs verify-revoked
