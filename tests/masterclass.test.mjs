@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Script} from 'node:vm';
+import worker from '../src/worker.mjs';
+import {verifyPublicCopy} from '../scripts/verify-public-copy.mjs';
+const origin='https://hqse.example.invalid',get=p=>worker.fetch(new Request(origin+p),{});
+test('masterclass is a six-stage 60-minute self-guided resource with worksheet and six questions',async()=>{const res=await get('/masterclass');assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');const page=await res.text();assert.equal((page.match(/id="lezione-[1-6]"/g)||[]).length,6);assert.equal((page.match(/10 minuti suggeriti/g)||[]).length,6);assert.equal((page.match(/<textarea /g)||[]).length,7);assert.equal((page.match(/<fieldset>/g)||[]).length,6);assert.match(page,/Non è un corso abilitante/);assert.match(page,/4\.980/);assert.match(page,/58%/);assert.match(page,/excelsiorienta\.unioncamere\.it/);assert.doesNotMatch(page,/type="email"|type="tel"/);verifyPublicCopy(page,'masterclass');});
+test('masterclass assets parse and do not send or persist worksheet data',async()=>{const r=await get('/masterclass.js');assert.equal(r.status,200);const js=await r.text();new Script(js);assert.doesNotMatch(js,/\bfetch\s*\(|sendBeacon|XMLHttpRequest|localStorage|sessionStorage|indexedDB/);assert.match(js,/createObjectURL/);assert.match(js,/Risposte corrette/);verifyPublicCopy(js,'masterclass client');});
+test('home and catalogue link to optional masterclass without modifying enrollment gates',async()=>{for(const path of ['/','/orientamento']){const p=await(await get(path)).text();assert.match(p,/href="\/masterclass"/);}const r=await worker.fetch(new Request(origin+'/api/complete',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:'{}'}),{});assert.equal(r.status,409);});
