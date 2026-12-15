@@ -21,6 +21,16 @@ CREATE TABLE enrollments (session_id TEXT PRIMARY KEY REFERENCES applications(se
 
 CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, kind TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
 
+CREATE TABLE hqse_admin_view_audit (
+id INTEGER PRIMARY KEY AUTOINCREMENT,grant_id TEXT NOT NULL REFERENCES hqse_admin_view_grants(id),
+kind TEXT NOT NULL CHECK(kind='summary_viewed'),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+
+CREATE TABLE hqse_admin_view_grants (
+id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE CHECK(length(token_hash)=64),
+role TEXT NOT NULL DEFAULT 'viewer' CHECK(role='viewer'),
+created INTEGER NOT NULL DEFAULT (unixepoch()), expires_at INTEGER NOT NULL,
+revoked_at INTEGER, CHECK(expires_at>created));
+
 CREATE TABLE hqse_drive_move_log (run_id TEXT NOT NULL,file_id TEXT NOT NULL,name TEXT NOT NULL,old_parent TEXT NOT NULL,new_parent TEXT NOT NULL,sha TEXT,size TEXT,reason TEXT NOT NULL,status TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(run_id,file_id));
 
 CREATE TABLE hqse_factory_config(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -58,6 +68,8 @@ CREATE TABLE payment_receipts (session_id TEXT PRIMARY KEY REFERENCES payment_re
 CREATE TABLE payment_requests (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, installments INTEGER NOT NULL CHECK(installments BETWEEN 1 AND 36), total_cents INTEGER NOT NULL DEFAULT 499700 CHECK(total_cents=499700), deposit_cents INTEGER NOT NULL DEFAULT 49700 CHECK(deposit_cents=49700), status TEXT NOT NULL DEFAULT 'pending', created TEXT DEFAULT CURRENT_TIMESTAMP, verified TEXT);
 
 CREATE TABLE sessions (id TEXT PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, updated TEXT DEFAULT CURRENT_TIMESTAMP, answers TEXT NOT NULL DEFAULT '{}', stage TEXT DEFAULT 'discovery', source TEXT, test INTEGER DEFAULT 1);
+
+CREATE INDEX hqse_admin_view_audit_grant ON hqse_admin_view_audit(grant_id,created);
 
 CREATE TRIGGER capacity_guard BEFORE INSERT ON enrollments BEGIN SELECT CASE WHEN (SELECT active FROM cohorts WHERE id=1)!=1 OR (SELECT closes FROM cohorts WHERE id=1) IS NULL OR datetime((SELECT closes FROM cohorts WHERE id=1))<=datetime('now') OR (SELECT COUNT(*) FROM enrollments)>=(SELECT capacity FROM cohorts WHERE id=1) THEN RAISE(ABORT,'Cohort unavailable') END; END;
 

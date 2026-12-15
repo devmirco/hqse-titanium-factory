@@ -266,4 +266,82 @@ async function p4Fetch(r,e,ctx){
  return res;
 }
 async function clientReleaseFetch(r,e,ctx){const res=await p4Fetch(r,e,ctx);if(res.ok&&r.method==="GET"&&new URL(r.url).pathname==="/health")return json({...await res.json(),version:"0.14.0-turbo",publicCopyVersion:"2"});return res;}
-export default {fetch:clientReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+const ADMIN_METRIC_FIELDS=["sessions","answered_any","answered_all","profile_generated","dossier_served","dossier_acknowledged","offer_preview_generated","contact_recorded","application_recorded","payment_verification_recorded","enrollment_recorded","lab_draft","lab_accepted","lab_payment_case","lab_receipt","lab_simulated_confirmed"];
+function adminSummaryPage(){
+return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Pannello amministrativo</title><style>*{box-sizing:border-box}body{margin:0;color:#14243a;background:#f8f9fd;font:17px/1.5 system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section,article{background:white;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:12px 0}h1{font-size:clamp(28px,5vw,42px);line-height:1.15}h2{font-size:24px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px}.metric strong{display:block;color:#422693;font-size:30px}button{background:#5940aa;color:#fff;border:0;border-radius:10px;font:inherit;font-weight:650;min-height:44px;padding:10px 16px;cursor:pointer;margin:8px 8px 0 0}button.alt{background:white;color:#422693;border:1px solid #5940aa}input{width:100%;max-width:650px;font:inherit;border:1px solid #8994ac;border-radius:10px;padding:14px}label{display:block;font-weight:650;margin-bottom:8px}.muted{color:#4d5a70}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}table{width:100%;border-collapse:collapse;font-size:15px}th,td{text-align:left;padding:9px 5px;border-bottom:1px solid #dfe4ef}th:not(:first-child),td:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300</p><h1>Pannello amministrativo</h1><p class="notice">Accesso riservato. Versione di collaudo, sola lettura. Nessuna operazione di iscrizione, riscossione o modifica dei candidati.</p><section id="login"><h2>Accedi al riepilogo</h2><form id="loginForm"><label for="key">Chiave di accesso temporanea</label><input id="key" name="key" type="password" maxlength="64" autocomplete="off" spellcheck="false" required><p class="muted">La chiave rimane in memoria per la sola scheda. Non viene salvata nel browser né inserita nell'indirizzo della pagina.</p><button type="submit">Accedi</button></form></section><p id="status" role="status" aria-live="polite"></p><section id="dashboard" hidden><div><button id="refresh">Aggiorna dati</button><button id="logout" class="alt">Blocca pannello</button></div><p id="updated" class="muted"></p><div id="kpis" class="grid"></div><h2>Stato dei percorsi registrati</h2><p class="muted">Conteggi delle sessioni ancora conservate. I test possono iniziare da tappe diverse; non sono visite storiche né tassi di conversione.</p><table><thead><tr><th scope="col">Indicatore</th><th scope="col">Collaudo</th><th scope="col">Commerciale</th></tr></thead><tbody id="metrics"></tbody></table><h2>Verifiche di apertura</h2><ul id="gates"></ul></section><p><a href="/">Torna alla pagina pubblica</a></p></main><script src="/admin-view.js" defer></script></body></html>`;
+}
+function adminSummaryClient(){
+const $=id=>document.getElementById(id);
+let key="",busy=false,generation=0;
+const note=t=>$("status").textContent=t;
+const labels={sessions:"Sessioni conservate",answered_any:"Almeno una risposta",answered_all:"Questionario completo",profile_generated:"Profilo generato",dossier_served:"Dossier aperto",dossier_acknowledged:"Presa visione",offer_preview_generated:"Anteprima proposta",contact_recorded:"Contatto registrato (non verificato)",application_recorded:"Candidatura registrata",payment_verification_recorded:"Registrazione di verifica pagamento",enrollment_recorded:"Iscrizione registrata",lab_draft:"Bozza sintetica",lab_accepted:"Accettazione di prova",lab_payment_case:"Caso pagamento di prova",lab_receipt:"Ricevuta sintetica",lab_simulated_confirmed:"Conferma simulata"};
+const el=(tag,text,cls)=>{let x=document.createElement(tag);if(text!==undefined)x.textContent=String(text);if(cls)x.className=cls;return x;};
+function lock(message="Pannello bloccato."){
+ generation++;key="";$("key").value="";$("dashboard").hidden=true;$("login").hidden=false;$("kpis").replaceChildren();$("metrics").replaceChildren();$("gates").replaceChildren();$("updated").textContent="";note(message);
+}
+function render(j){
+ $("kpis").replaceChildren();for(const [name,v] of [["Posti previsti",j.capacity],["Iscrizioni commerciali",j.metrics.commercial.enrollment_recorded],["Contatti registrati",j.metrics.commercial.contact_recorded],["Sessioni di collaudo",j.metrics.test.sessions]]){
+  const card=el("article",undefined,"metric");card.append(el("p",name),el("strong",v));$("kpis").append(card);
+ }
+ $("metrics").replaceChildren();for(const [field,label] of Object.entries(labels)){const tr=el("tr");tr.append(el("td",label),el("td",j.metrics.test[field]??0),el("td",field.startsWith("lab_")?"—":j.metrics.commercial[field]??0));$("metrics").append(tr);}
+ $("gates").replaceChildren();for(const [label,ok] of [["Dossier originale disponibile",j.dossierAvailable],["Iscrizioni commerciali abilitate",j.commercialEnrollmentEnabled],["Accesso attuale di sola lettura",j.readOnly]])$("gates").append(el("li",(ok?"✓ ":"○ ")+label));
+ $("updated").textContent="Rilevazione: "+new Date(j.generatedAt).toLocaleString("it-IT")+" · chiave valida fino al "+new Date(j.accessExpiresAt).toLocaleString("it-IT");
+ $("dashboard").hidden=false;$("login").hidden=true;note("Dati aggiornati.");
+}
+async function load(){
+ if(busy||!key)return;busy=true;const current=generation;
+ try{
+  const r=await fetch("/api/admin/summary",{cache:"no-store",headers:{Authorization:"Bearer "+key},credentials:"same-origin",redirect:"error"});
+  if(current!==generation)return;
+  if(r.status===401||r.status===403){lock("Accesso non autorizzato o scaduto.");return;}
+  if(!r.ok)throw Error("Riepilogo non disponibile.");
+  const j=await r.json();if(current===generation)render(j);
+ }catch(e){if(current===generation){lock("Impossibile aprire il riepilogo. Verifica la connessione e la chiave.");}}finally{busy=false;}
+}
+$("loginForm").onsubmit=e=>{e.preventDefault();if(busy)return;key=$("key").value.trim();$("key").value="";if(!/^[a-f0-9]{64}$/.test(key)){lock("Formato della chiave non valido.");return;}void load();};
+$("refresh").onclick=()=>void load();$("logout").onclick=()=>lock();
+window.addEventListener("pagehide",()=>{key="";generation++;});
+}
+async function adminSummaryApi(r,e){
+ if(r.method!=="GET")return json({error:"Metodo non consentito"},405);
+ const auth=r.headers.get("Authorization")||"";
+ const token=auth.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+ if(!token)return json({error:"Accesso non autorizzato"},401,{"WWW-Authenticate":"Bearer"});
+ try{
+  const digest=await hashHex(new TextEncoder().encode(token));
+  const grant=await e.DB.prepare("SELECT id,role,expires_at FROM hqse_admin_view_grants WHERE token_hash=? AND role='viewer' AND revoked_at IS NULL AND expires_at>unixepoch()").bind(digest).first();
+  if(!grant||grant.role!=="viewer"||!Number.isSafeInteger(grant.expires_at)||grant.expires_at<=Math.floor(Date.now()/1000))return json({error:"Accesso non autorizzato"},401,{"WWW-Authenticate":"Bearer"});
+  const [rows,cohort,doc]=await Promise.all([e.DB.prepare("SELECT * FROM hqse_funnel_current_metrics ORDER BY mode").all(),e.DB.prepare("SELECT capacity,active FROM cohorts WHERE id=1").first(),documentStatus(e.DB)]);
+  if(!cohort||!Number.isSafeInteger(cohort.capacity)||cohort.capacity<0||!Array.isArray(rows.results)||rows.results.length!==2)throw Error("Invalid aggregate");
+  const metrics={};
+  for(const row of rows.results){
+   if(!["test","commercial"].includes(row.mode)||metrics[row.mode])throw Error("Unexpected aggregate mode");
+   const safe={};for(const field of ADMIN_METRIC_FIELDS){const n=row[field];if(!Number.isSafeInteger(n)||n<0)throw Error("Invalid metric");safe[field]=n;}metrics[row.mode]=safe;
+  }
+  if(!metrics.test||!metrics.commercial)throw Error("Missing aggregates");
+  await e.DB.prepare("INSERT INTO hqse_admin_view_audit(grant_id,kind) VALUES(?,'summary_viewed')").bind(grant.id).run();
+  return json({readOnly:true,environment:"staging",generatedAt:new Date().toISOString(),accessExpiresAt:new Date(grant.expires_at*1000).toISOString(),capacity:cohort.capacity,commercialEnrollmentEnabled:false,dossierAvailable:doc.dossier===true,metrics,notice:"Current retained sessions, not historical visitors, not conversion rates. Test branch separate. No personal data."});
+ }catch(e){return json({error:"Riepilogo non disponibile"},503);}
+}
+function admissionInfoPage(){
+return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HQSE | Preparati alla candidatura</title><style>body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.6 system-ui,sans-serif}main{max-width:800px;margin:auto;padding:22px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}article{background:white;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:15px 0}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}a{color:#4530a0}a.cta{display:inline-block;background:#5940aa;color:white;text-decoration:none;padding:12px 16px;border-radius:10px}li{margin:8px 0}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300 · ELITE 30</p><h1>Preparati alla candidatura</h1><p>Verifica i requisiti e valuta se il percorso è coerente con i tuoi obiettivi professionali.</p><p class="notice"><strong>Candidature commerciali non ancora aperte.</strong> Puoi informarti e preparare il tuo orientamento senza inviare dati personali, firmare o pagare.</p><article><h2>Cosa verificare prima di candidarti</h2><ol><li>Obiettivi, esperienza e disponibilità di tempo.</li><li>Requisiti di accesso dei singoli percorsi e documentazione prevista.</li><li>Calendario, modalità formative, eventuali esoneri e verifiche.</li><li>Condizioni economiche: €4.997 complessivi, con €497 iniziali e saldo di €4.500 in 1–24 rate successive, previa validazione.</li><li>Condizioni contrattuali, tutela e gestione del recesso.</li></ol><p>Il percorso non attribuisce automaticamente qualifiche o incarichi. L'ammissione richiede una verifica individuale.</p></article><p><a class="cta" href="/">Inizia o riprendi l'orientamento</a></p><p><a href="/orientamento">Consulta i sette percorsi e le domande frequenti</a></p></main></body></html>`;
+}
+async function adminReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(r.method==="GET"&&p==="/admin")return html(adminSummaryPage());
+ if(r.method==="GET"&&p==="/admin-view.js")return new Response("("+adminSummaryClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ if(p==="/api/admin/summary")return await adminSummaryApi(r,e);
+ if(p.startsWith("/api/admin/"))return json({error:"Percorso non disponibile"},404);
+ if(r.method==="GET"&&p==="/candidatura")return html(admissionInfoPage());
+ const res=await clientReleaseFetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&p==="/"){
+  const old='<p><a class="linkbutton alt" href="/orientamento">Esplora i sette percorsi e le 100 risposte</a></p><button id="start">Inizia o riprendi il percorso</button>';
+  const updated='<div class="grid" aria-label="Scegli il tuo prossimo passo"><div class="tile"><strong>Esplora</strong><p>Scopri contenuti, requisiti, costi e risposte, senza compilare il questionario.</p><a class="linkbutton alt" href="/orientamento">Consulta il programma</a></div><div class="tile"><strong>Valuta</strong><p>Costruisci la tua visione professionale con dieci domande e indicazioni personalizzate.</p><button id="start">Inizia o riprendi il percorso</button></div><div class="tile"><strong>Preparati</strong><p>Verifica i requisiti per la futura candidatura. Le iscrizioni non sono aperte.</p><a class="linkbutton alt" href="/candidatura">Requisiti e candidatura</a></div></div>';
+  const page=await res.text();return html(page.replace(old,updated));
+ }
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.15.0-turbo",adminSummary:"read-only",customerEntryPoints:3});
+ return res;
+}
+export default {fetch:adminReleaseFetch,scheduled:hqseFactoryScheduled};

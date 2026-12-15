@@ -70,4 +70,15 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT sessions,answered_all,profile_generated,enrollment_recorded FROM hqse_funnel_current_metrics WHERE mode='commercial'").fetchone(),(0,0,0,0))
         self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_funnel_touchpoints").fetchone()[0],0)
+    def test_expiring_viewer_grant_and_audit(self):
+        token_hash='a'*64
+        self.db.execute("INSERT INTO hqse_admin_view_grants(id,token_hash,expires_at) VALUES('fixture',?,unixepoch()+3600)",(token_hash,))
+        query="SELECT id FROM hqse_admin_view_grants WHERE token_hash=? AND role='viewer' AND revoked_at IS NULL AND expires_at>unixepoch()"
+        self.assertEqual(self.db.execute(query,(token_hash,)).fetchone(),('fixture',))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_admin_view_grants(id,token_hash,role,expires_at) VALUES('bad',?,'writer',unixepoch()+3600)",('b'*64,))
+        self.db.execute("INSERT INTO hqse_admin_view_audit(grant_id,kind) VALUES('fixture','summary_viewed')")
+        self.db.execute("UPDATE hqse_admin_view_grants SET revoked_at=unixepoch() WHERE id='fixture'")
+        self.assertIsNone(self.db.execute(query,(token_hash,)).fetchone())
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_admin_view_audit").fetchone()[0],1)
 if __name__=='__main__': unittest.main(verbosity=2)
