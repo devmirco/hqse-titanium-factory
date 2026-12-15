@@ -9,6 +9,11 @@ async function get(path){let r=await fetch(origin+path,{cache:'no-store',signal:
 async function post(path,data,expected=200,sendOrigin=true){let r=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(sendOrigin?{Origin:origin}:{}),...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});assert.equal(r.status,expected,path);return r;}
 let health=await (await get('/health')).json();assert.equal(health.environment,'staging');assert.equal(health.enrollmentEnabled,false);assert.equal(health.capacity,30);
 assert.equal(health.offerMode,'web-only');
+
+assert.equal(health.sessionMutationBudgets,true);assert.equal(health.masterclassMaterials,true);assert.equal(health.masterclassRegistration,'synthetic_only');
+const materials=await(await get('/masterclass/materiali')).text(),guide=await(await get('/masterclass/guida')).text();assert.match(materials,/Scheda operativa/);assert.equal((guide.match(/<strong>Regia:<\/strong>/g)||[]).length,6);assert.equal((guide.match(/Risposta attesa:/g)||[]).length,6);verifyPublicCopy(materials,'masterclass materials');verifyPublicCopy(guide,'masterclass guide');new Script(await(await get('/masterclass-registration.js')).text());
+console.log('Live six-section masterclass facilitator and participant materials verified');
+
 assert.equal(health.protectedDossierReader,true);assert.equal(health.syntheticReaderPages,79);assert.equal(health.originalSessionGrantRequired,true);
 const readerPage=await(await get('/lettore-dossier')).text();assert.match(readerPage,/79 pagine sintetiche/);verifyPublicCopy(readerPage,'live reader shell');new Script(await(await get('/lettore-dossier.js')).text());
 assert.equal((await fetch(origin+'/api/reader/demo.pdf',{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,401);
@@ -184,5 +189,18 @@ assert.equal((await fetch(origin+'/api/document/dossier',{headers:{Cookie:cookie
 await post('/api/review',{ack:true,reviewed:true},403);
 const ownerReader=cookie;cookie='';try{const fresh=await post('/api/start',{});cookie=fresh.headers.get('set-cookie').split(';')[0];const isolatedReader=await(await get(reader+'state?kind=demo')).json();assert.equal(isolatedReader.page,1);assert.equal(isolatedReader.zoom,100);}finally{if(cookie)await post('/api/delete',{});cookie=ownerReader;}
 console.log('Live synthetic PDF 79 pages, hash, saved bookmark, isolation, origin denial and original access gate verified');
+
+const savedCookieHD=cookie;cookie='';try{
+ const freshHD=await post('/api/start',{});cookie=freshHD.headers.get('set-cookie').split(';')[0];
+ const mcp='/api/lab/masterclass/',firstMC=await(await get(mcp+'status')).json();assert.equal(firstMC.state,'none');
+ await post(mcp+'register',{ack:true,email:'not-allowed'},400);await post(mcp+'register',{ack:true},403,false);
+ const registered=await(await post(mcp+'register',{ack:true})).json();assert.equal(registered.state,'registered');assert.equal(registered.revision,1);assert.equal(registered.realRegistration,false);assert.equal(registered.deliveryEnabled,false);assert.equal(registered.recordingAvailable,false);assert.equal(registered.previews.length,3);assert.ok(registered.previews.every(x=>x.status==='simulation_only'));
+ assert.equal((await(await post(mcp+'register',{ack:true})).json()).registeredAt,registered.registeredAt);
+ const cancelled=await(await post(mcp+'cancel',{ack:true})).json();assert.equal(cancelled.state,'cancelled');assert.equal(cancelled.previews.length,0);assert.equal(cancelled.revision,2);assert.equal((await(await post(mcp+'cancel',{ack:true})).json()).revision,2);await post(mcp+'register',{ack:true},409);
+ const path='/api/lab/payment/create',body=JSON.stringify({sha:'f'.repeat(64)}),headers={Origin:origin,Cookie:cookie,'Content-Type':'application/json'};
+ const rs=await Promise.all(Array.from({length:15},()=>fetch(origin+path,{method:'POST',headers,body,signal:AbortSignal.timeout(15000)})));assert.equal(rs.filter(r=>r.status===409).length,12);assert.equal(rs.filter(r=>r.status===429).length,3);assert.ok(rs.filter(r=>r.status===429).every(r=>r.headers.get('Retry-After')==='60'));
+ console.log('Live concurrent write-budget 12 accepted checks / 3 rate-limited, synthetic masterclass registration, idempotency, cancellation and no-delivery verified');
+}finally{if(cookie)await post('/api/delete',{});cookie=savedCookieHD;}
+
 }finally{if(cookie)await post('/api/delete',{});}
 console.log('Live staging smoke verified; commercial gate remains closed.');

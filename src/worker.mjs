@@ -1290,4 +1290,88 @@ async function readerReleaseFetch(r,e,ctx){
  return res;
 }
 export {readerDemoIndex,readerDemoPdf,readerInput,readerOriginalGrant};
-export default {fetch:readerReleaseFetch,scheduled:integratedSafetyScheduled};
+
+const WRITE_BUDGET=Object.freeze({"/api/lab/draft":36,"/api/lab/accept":24,"/api/lab/payment/create":12,"/api/lab/payment/receipt":12,"/api/lab/payment/simulate":12,"/api/lab/application/submit":12,"/api/lab/reservation/hold":12,"/api/contract-preview":12,"/api/review":12});
+const JSON_GUARDS=Object.freeze({"/api/start":8192,"/api/answer":8192,"/api/delete":8192,"/api/lab/draft":512,"/api/lab/accept":512,"/api/lab/payment/create":512,"/api/lab/payment/simulate":512,"/api/lab/application/submit":512,"/api/lab/reservation/hold":128,"/api/contract-preview":256,"/api/review":512});
+function mutationBudgetLimit(p){return WRITE_BUDGET[p]||0}
+function writeBodyAllowed(p,b){
+ if(!b||typeof b!=="object"||Array.isArray(b))return false;
+ const k=Object.keys(b),exact=(...a)=>k.length===a.length&&a.every(x=>Object.hasOwn(b,x));
+ switch(p){case "/api/start":case "/api/delete":return exact();case "/api/answer":return exact("key","value");case "/api/lab/draft":return exact("n");case "/api/lab/accept":return exact("sha","ack","specific");case "/api/lab/payment/create":return exact("sha");case "/api/lab/payment/simulate":return exact("sha","confirm");case "/api/contract-preview":return exact("installments");case "/api/review":return exact("ack","reviewed");default:return true}
+}
+async function boundedMutation(r,e){
+ const u=new URL(r.url),p=u.pathname,pdf=p==="/api/lab/payment/receipt",limit=pdf?8192:JSON_GUARDS[p];
+ if(r.method!=="POST"||!limit)return {request:r};
+ if(r.headers.get("Origin")!==u.origin)return {response:json({error:"Origine non autorizzata"},403)};
+ const type=(r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+ if(type!==(pdf?"application/pdf":"application/json"))return {response:json({error:pdf?"PDF sintetico richiesto":"JSON richiesto"},415)};
+ if(!pdf&&u.search)return {response:json({error:"Parametri non consentiti"},400)};
+ if(pdf&&([...u.searchParams.keys()].length!==1||u.searchParams.getAll("sha").length!==1||!/^[a-f0-9]{64}$/.test(u.searchParams.get("sha")||"")))return {response:json({error:"Riferimento sintetico richiesto"},400)};
+ const bytes=await labPaymentRead(r,limit);if(!bytes)return {response:json({error:"Richiesta troppo grande"},413)};
+ if(!pdf){let b;try{b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes))}catch{return {response:json({error:"JSON non valido"},400)}}if(!writeBodyAllowed(p,b))return {response:json({error:"Campi non consentiti"},400)}}
+ const budget=mutationBudgetLimit(p);
+ if(budget){const s=await getSession(r,e.DB);if(!s||s.test!==1)return {response:json({error:"Sessione sintetica richiesta"},p==="/api/review"||p==="/api/contract-preview"?403:401)};
+ const scope="write:"+await hashHex(new TextEncoder().encode(s.id+":"+p));if(!await requestBudget(e.DB,scope,budget))return {response:json({error:"Troppe richieste. Riprova tra un minuto."},429,{"Retry-After":"60"})};}
+ const headers=new Headers(r.headers);headers.delete("Content-Length");return {request:new Request(r.url,{method:r.method,headers,body:bytes})};
+}
+const MC_FLOW=[[2,2,5,1],[1,3,5,1],[1,3,5,1],[1,1,7,1],[1,3,5,1],[1,2,5,2]];
+function masterclassMaterials(guide=false){
+ const d=HQSE_MASTERCLASS,esc=escP2;
+ const lessons=d.lessons.map((l,i)=>'<section><p class="eyebrow">'+String(i*10).padStart(2,"0")+'–'+String(i*10+10).padStart(2,"0")+' minuti · Tappa '+(i+1)+'</p><h2>'+esc(l.title)+'</h2><p><strong>Obiettivo:</strong> '+esc(l.goal)+'</p>'+(guide?'<p><strong>Regia:</strong> '+MC_FLOW[i].map((n,j)=>n+' min '+["apertura","spiegazione","esercitazione","verifica"][j]).join(" · ")+'</p>':'')+l.reading.map(x=>'<p>'+esc(x)+'</p>').join("")+'<p class="case">'+esc(l.example)+'</p><p><strong>Attività:</strong> '+esc(l.exercise)+'</p><div class="lines" aria-label="Spazio per gli appunti"></div>'+(guide?'<p><strong>Risposta attesa:</strong> '+esc(d.questions[i].a[d.questions[i].correct])+' — '+esc(d.questions[i].why)+'</p>':'')+'</section>').join("");
+ const sheet=d.worksheet.map(([label,help])=>'<section><h3>'+esc(label)+'</h3><p>'+esc(help)+'</p><div class="lines"></div></section>').join("");
+ const quiz=d.questions.map(q=>'<li><strong>'+esc(q.q)+'</strong><ol type="A">'+q.a.map(x=>'<li>'+esc(x)+'</li>').join("")+'</ol>'+(guide?'<p>Soluzione: '+String.fromCharCode(65+q.correct)+'. '+esc(q.why)+'</p>':'')+'</li>').join("");
+ return '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | '+(guide?"Guida di conduzione":"Quaderno operativo")+'</title><style>*{box-sizing:border-box}body{margin:0;color:#14243a;background:#f8f9fd;font:17px/1.6 system-ui}main{max-width:880px;margin:auto;padding:20px}section{border:1px solid #dfe4ef;padding:18px;border-radius:12px;background:white;margin:14px 0}.eyebrow{font-weight:750;color:#4530a0}.case{border-left:4px solid #5940aa;padding-left:12px}.lines{height:80px;background:repeating-linear-gradient(to bottom,transparent 0,transparent 25px,#b8c2d0 26px,#b8c2d0 27px)}li{margin:8px 0}a{color:#4530a0}@media print{body{background:white;color:#111;font-size:12pt}main{padding:0}section{break-inside:avoid;border:1px solid #bbb}nav{display:none}}:focus-visible{outline:3px solid #5940aa}</style></head><body><main><p class="eyebrow">HQSE FREEDOM 300 · 60 MINUTI</p><h1>'+esc(d.title)+'</h1><h2>'+(guide?'Guida per il facilitatore':'Quaderno di lavoro e autoverifica')+'</h2><p>Materiale orientativo, non abilitante. Nessuna iscrizione, qualifica, incarico o garanzia di reddito. Dati di mercato riferiti al periodo indicato. Non annotare informazioni riservate o dati di terzi. Usa la funzione Stampa per conservare una copia.</p><nav><a href="/masterclass">Torna alla masterclass</a></nav>'+lessons+'<h2>Scheda operativa</h2>'+sheet+'<h2>Autoverifica</h2><ol>'+quiz+'</ol><h2>Domande e prossimi passi</h2><p>Annota requisiti e condizioni da chiarire. Il confronto umano e l’eventuale evento live devono essere organizzati e autorizzati separatamente. Questo materiale è un ripasso testuale, non una registrazione video.</p><p>Fonte del dato di mercato: <a href="'+esc(d.source.url)+'">'+esc(d.source.name)+'</a>.</p><p><a href="/orientamento">Consulta il programma e le risposte alle domande frequenti</a></p></main></body></html>';
+}
+function mcRegistrationView(row){
+ const active=row?.state==="registered";
+ return {test:true,realRegistration:false,deliveryEnabled:false,commercialEnrollmentEnabled:false,state:row?.state||"none",revision:row?.revision||0,registeredAt:row?.registered_at||null,cancelledAt:row?.cancelled_at||null,previews:active?[{kind:"registration_received",status:"simulation_only",text:"Registrazione di prova salvata. Nessun evento o posto reale confermato."},{kind:"reminder",status:"simulation_only",text:"Consulta programma e requisiti prima di un eventuale incontro autorizzato. Nessun promemoria inviato."},{kind:"follow_up",status:"simulation_only",text:"Riprendi il quaderno e l’autoverifica. Nessuna comunicazione inviata."}]:[],materials:"/masterclass/materiali",guide:"/masterclass/guida",replayMode:"text_review_only",recordingAvailable:false};
+}
+async function mcRegistrationApi(r,e){
+ const u=new URL(r.url),action=u.pathname.split("/").pop(),db=e.DB;
+ if(!["status","register","cancel"].includes(action))return json({error:"Percorso non disponibile"},404);
+ if(r.method!==(action==="status"?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(u.search)return json({error:"Parametri non consentiti"},400);
+ if(action!=="status"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ try{
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ const read=()=>db.prepare("SELECT state,revision,registered_at,cancelled_at FROM hqse_lab_masterclass_registration WHERE session_id=?").bind(s.id).first();
+ if(action==="status")return json(mcRegistrationView(await read()));
+ if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json({error:"JSON richiesto"},415);
+ const bytes=await labPaymentRead(r,128);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+ let b;try{b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes))}catch{return json({error:"JSON non valido"},400)}
+ if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==1||b.ack!==true)return json({error:"Conferma esplicita di prova richiesta"},400);
+ if(action==="register"){
+ if(!await requestBudget(db,"masterclass:"+await hashHex(new TextEncoder().encode(s.id)),12))return json({error:"Troppe richieste"},429,{"Retry-After":"60"});
+ await db.prepare("INSERT INTO hqse_lab_masterclass_registration(session_id,state) SELECT id,'registered' FROM sessions WHERE id=? AND test=1 ON CONFLICT(session_id) DO NOTHING").bind(s.id).run();
+ }else await db.prepare("UPDATE hqse_lab_masterclass_registration SET state='cancelled',cancelled_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE session_id=? AND state='registered'").bind(s.id).run();
+ const row=await read();if(!row)return json({error:"Registrazione di prova non trovata"},404);
+ if(action==="register"&&row.state==="cancelled")return json({error:"Registrazione ritirata; nessun invio o riattivazione automatica"},409);
+ return json(mcRegistrationView(row));
+ }catch{return json({error:"Registrazione di prova non disponibile"},503)}
+}
+function mcRegistrationClient(){
+ const $=id=>document.getElementById(id);let busy=false,started=false,state=null;
+ async function api(path,body){const opts={cache:"no-store",credentials:"same-origin",redirect:"error"};if(body!==undefined){opts.method="POST";opts.headers={"Content-Type":"application/json"};opts.body=JSON.stringify(body)}const r=await fetch(path,opts),j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non disponibile");return j}
+ const endpoint="/api/lab/masterclass/";const note=t=>$("mc-reg-status").textContent=t;
+ function buttons(){$("mc-reg-start").disabled=busy;$("mc-reg-register").disabled=busy||!started||state?.state!=="none"||!$("mc-reg-ack").checked;$("mc-reg-cancel").disabled=busy||state?.state!=="registered"}
+ function render(j){state=j;$("mc-reg-previews").replaceChildren();for(const x of j.previews){const p=document.createElement("p");p.textContent=x.text;$("mc-reg-previews").append(p)}note(j.state==="registered"?"Registrazione sintetica attiva. Nessun invio reale.":j.state==="cancelled"?"Registrazione ritirata. Nessun invio.":"Nessuna registrazione di prova.");buttons()}
+ async function run(fn){if(busy)return;busy=true;buttons();try{await fn()}catch(err){note(err.message)}finally{busy=false;buttons()}}
+ $("mc-reg-start").onclick=()=>void run(async()=>{await api("/api/start",{});started=true;render(await api(endpoint+"status"))});$("mc-reg-ack").onchange=buttons;$("mc-reg-register").onclick=()=>void run(async()=>render(await api(endpoint+"register",{ack:true})));$("mc-reg-cancel").onclick=()=>void run(async()=>render(await api(endpoint+"cancel",{ack:true})));buttons();
+}
+const MC_REG_SECTION='<section id="registrazione-prova"><h2>Prova il percorso di registrazione</h2><p>Solo simulazione: nessun evento live confermato, nessuna email, nessun pagamento e nessun dato personale.</p><button id="mc-reg-start" type="button">Avvia o riprendi sessione di prova</button><label><input id="mc-reg-ack" type="checkbox"> Confermo esclusivamente la registrazione sintetica</label><button id="mc-reg-register" type="button" disabled>Registra prova</button><button id="mc-reg-cancel" type="button" disabled>Ritira registrazione</button><p id="mc-reg-status" role="status" aria-live="polite"></p><div id="mc-reg-previews"></div></section><section><h2>Materiali e ripasso</h2><p><a href="/masterclass/materiali">Quaderno operativo stampabile</a> · <a href="/masterclass/guida">Guida di conduzione, con soluzioni</a></p><p>Il ripasso testuale non è il replay di un evento registrato. Nessun evento reale è stato programmato.</p></section>';
+async function hyperdriveFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ try{
+ if(p.startsWith("/api/lab/masterclass/"))return mcRegistrationApi(r,e);
+ if(r.method==="GET"&&p==="/masterclass/materiali")return html(masterclassMaterials(false));
+ if(r.method==="GET"&&p==="/masterclass/guida")return html(masterclassMaterials(true));
+ if(r.method==="GET"&&p==="/masterclass-registration.js")return new Response("("+mcRegistrationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const bounded=await boundedMutation(r,e);if(bounded.response)return bounded.response;
+ const res=await readerReleaseFetch(bounded.request,e,ctx);if(!res.ok||r.method!=="GET")return res;
+ if(p==="/health")return json({...await res.json(),version:"0.28.0-turbo",releaseId:"hqse-028-hyperdrive-20261215-b",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
+ if(p==="/masterclass")return html((await res.text()).replace("</main>",MC_REG_SECTION+'</main><script src="/masterclass-registration.js" defer></script>'));
+ return res;
+ }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
+}
+export {mutationBudgetLimit,writeBodyAllowed,boundedMutation,masterclassMaterials,mcRegistrationView,MC_FLOW};
+export default {fetch:hyperdriveFetch,scheduled:integratedSafetyScheduled};
