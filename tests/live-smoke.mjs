@@ -9,6 +9,11 @@ async function get(path){let r=await fetch(origin+path,{cache:'no-store',signal:
 async function post(path,data,expected=200,sendOrigin=true){let r=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(sendOrigin?{Origin:origin}:{}),...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});assert.equal(r.status,expected,path);return r;}
 let health=await (await get('/health')).json();assert.equal(health.environment,'staging');assert.equal(health.enrollmentEnabled,false);assert.equal(health.capacity,30);
 assert.equal(health.offerMode,'web-only');
+assert.equal(health.protectedDossierReader,true);assert.equal(health.syntheticReaderPages,79);assert.equal(health.originalSessionGrantRequired,true);
+const readerPage=await(await get('/lettore-dossier')).text();assert.match(readerPage,/79 pagine sintetiche/);verifyPublicCopy(readerPage,'live reader shell');new Script(await(await get('/lettore-dossier.js')).text());
+assert.equal((await fetch(origin+'/api/reader/demo.pdf',{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,401);
+console.log('Live protected reader shell and anonymous denial verified');
+
 assert.equal(health.syntheticArchive,true);assert.equal(health.archiveRole,'case_auditor');
 const archivePage=await(await get('/admin/fascicoli')).text();assert.match(archivePage,/sola lettura/);assert.match(archivePage,/chiave dedicata/);verifyPublicCopy(archivePage,'live synthetic archive');const archiveJs=await(await get('/admin-archive.js')).text();new Script(archiveJs);assert.doesNotMatch(archiveJs,/localStorage|sessionStorage/);assert.match(archiveJs,/pagehide/);
 for(const route of ['/api/admin/archive/list','/api/admin/archive/case?reference=HQSE-TEST-AAAAAAAAAAAAAAAAAAAAAAAA','/api/admin/archive/receipt?reference=HQSE-TEST-AAAAAAAAAAAAAAAAAAAAAAAA']){
@@ -166,5 +171,18 @@ const completePreviews=await(await post(rel+'refresh',{})).json();assert.ok(comp
 const repeatPreviews=await(await post(rel+'refresh',{})).json();assert.equal(repeatPreviews.previews.length,completePreviews.previews.length);
 const ownRelationCookie=cookie;cookie='';try{const fresh=await post('/api/start',{});cookie=fresh.headers.get('set-cookie').split(';')[0];const isolated=await(await get(rel+'status')).json();assert.equal(isolated.contact,null);assert.equal(isolated.previews.length,0);assert.equal(isolated.events.length,0);}finally{if(cookie)await post('/api/delete',{});cookie=ownRelationCookie;}
 console.log('Live preview outbox transaction events, deduplication, disabled transport and session isolation verified');
+
+const reader='/api/reader/';
+const firstReader=await(await get(reader+'state?kind=demo')).json();assert.equal(firstReader.pages,79);assert.equal(firstReader.kind,'demo');assert.equal(firstReader.index.length,79);assert.equal(firstReader.page,1);
+const demoPdf=await get(reader+'demo.pdf');assert.equal(demoPdf.headers.get('Content-Type'),'application/pdf');const demoBytes=Buffer.from(await demoPdf.arrayBuffer());assert.equal(createHash('sha256').update(demoBytes).digest('hex'),firstReader.documentSha);assert.equal([...demoBytes.toString().matchAll(/\/Type \/Page \/Parent/g)].length,79);
+await post(reader+'bookmark',{kind:'demo',page:80,zoom:100},400);await post(reader+'bookmark',{kind:'demo',page:79,zoom:150},403,false);
+const savedReader=await(await post(reader+'bookmark',{kind:'demo',page:79,zoom:150})).json();assert.equal(savedReader.page,79);assert.equal(savedReader.zoom,150);
+const resumedReader=await(await get(reader+'state?kind=demo')).json();assert.equal(resumedReader.page,79);assert.equal(resumedReader.zoom,150);
+const originalDenied=await fetch(origin+reader+'state?kind=original',{headers:{Cookie:cookie},cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(originalDenied.status,403);
+const statusReader=await(await get('/api/document-status')).json();assert.equal(statusReader.dossier,false);assert.equal(statusReader.authorizationRequired,true);
+assert.equal((await fetch(origin+'/api/document/dossier',{headers:{Cookie:cookie},cache:'no-store',signal:AbortSignal.timeout(15000)})).status,403);
+await post('/api/review',{ack:true,reviewed:true},403);
+const ownerReader=cookie;cookie='';try{const fresh=await post('/api/start',{});cookie=fresh.headers.get('set-cookie').split(';')[0];const isolatedReader=await(await get(reader+'state?kind=demo')).json();assert.equal(isolatedReader.page,1);assert.equal(isolatedReader.zoom,100);}finally{if(cookie)await post('/api/delete',{});cookie=ownerReader;}
+console.log('Live synthetic PDF 79 pages, hash, saved bookmark, isolation, origin denial and original access gate verified');
 }finally{if(cookie)await post('/api/delete',{});}
 console.log('Live staging smoke verified; commercial gate remains closed.');

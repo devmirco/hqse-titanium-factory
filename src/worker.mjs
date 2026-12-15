@@ -1200,4 +1200,94 @@ async function archiveReleaseFetch(r,e,ctx){
  return res;
 }
 export {archiveRow,archiveValidatedContract,archiveAudit};
-export default {fetch:archiveReleaseFetch,scheduled:integratedSafetyScheduled};
+
+const READER_SECTIONS=["Orientamento","Percorsi","Organizzazione","Competenze","Prerequisiti","Esercitazioni","Supporto","Prossimi passi"];
+const READER_PAGE_COUNT=79,READER_ZOOMS=[75,100,125,150,200];
+function readerDemoIndex(){return Array.from({length:READER_PAGE_COUNT},(_,i)=>({page:i+1,title:READER_SECTIONS[Math.min(7,Math.floor(i/10))],text:"Pagina "+(i+1)+" - Documento sintetico di collaudo. Nessun contenuto del dossier originale."}))}
+function readerDemoPdf(){
+ const index=readerDemoIndex(),kids=index.map((_,i)=>(4+2*i)+" 0 R").join(" ");
+ const obj=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids ["+kids+"] /Count 79 >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+ for(const x of index){const contentId=5+2*(x.page-1),lines=["HQSE - DOCUMENTO SINTETICO DI COLLAUDO","Pagina "+x.page+" di 79",x.title,"Questo testo serve esclusivamente a provare il lettore.","Nessun contenuto del dossier originale. Nessuna iscrizione."],stream="BT /F1 14 Tf 50 780 Td "+lines.map((l,i)=>(i?"0 -27 Td ":"")+"("+l+") Tj").join("\n")+"\nET\n";
+ obj.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents "+contentId+" 0 R >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream")}
+ let pdf="%PDF-1.4\n",offsets=[0];for(let i=0;i<obj.length;i++){offsets.push(pdf.length);pdf+=(i+1)+" 0 obj\n"+obj[i]+"\nendobj\n"}
+ const xref=pdf.length;pdf+="xref\n0 "+offsets.length+"\n0000000000 65535 f \n"+offsets.slice(1).map(x=>String(x).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size "+offsets.length+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";
+ return new TextEncoder().encode(pdf)
+}
+function readerInput(b){return b&&typeof b==="object"&&!Array.isArray(b)&&Object.keys(b).length===3&&["demo","original"].includes(b.kind)&&Number.isInteger(b.page)&&b.page>=1&&b.page<=79&&READER_ZOOMS.includes(b.zoom)?{kind:b.kind,page:b.page,zoom:b.zoom}:null}
+async function readerOriginalGrant(db,s){
+ if(!s||s.test!==1||!completeQ(JSON.parse(s.answers)))return false;
+ const g=await db.prepare("SELECT document_sha,expires_at FROM hqse_reader_grants WHERE session_id=? AND document_sha=? AND revoked_at IS NULL AND expires_at>unixepoch()").bind(s.id,EXPECTED.dossier.sha).first();
+ return !!g&&g.document_sha===EXPECTED.dossier.sha&&Number.isSafeInteger(g.expires_at)&&g.expires_at>Math.floor(Date.now()/1000);
+}
+async function readerState(db,s,kind){
+ if(kind==="original"&&(!await readerOriginalGrant(db,s)||!(await documentStatus(db)).dossier))return null;
+ const sha=kind==="demo"?await hashHex(readerDemoPdf()):EXPECTED.dossier.sha;
+ const bookmark=await db.prepare("SELECT page,zoom,updated_at FROM hqse_reader_bookmarks WHERE session_id=? AND kind=? AND document_sha=?").bind(s.id,kind,sha).first();
+ return {test:true,kind,documentSha:sha,pages:79,page:bookmark?.page||1,zoom:bookmark?.zoom||100,updatedAt:bookmark?.updated_at||null,source:kind==="demo"?"/api/reader/demo.pdf":"/api/document/dossier",index:kind==="demo"?readerDemoIndex():Array.from({length:79},(_,i)=>({page:i+1,title:"Pagina "+(i+1)})),searchMode:kind==="demo"?"synthetic-index-and-native":"native-where-supported",commercialEnrollmentEnabled:false};
+}
+async function readerApi(r,e){
+ const u=new URL(r.url),p=u.pathname,db=e.DB;
+ const action=p.split("/").pop();
+ if(!["state","bookmark","demo.pdf"].includes(action))return json({error:"Percorso non disponibile"},404);
+ if(r.method!==(action==="bookmark"?"POST":"GET"))return json({error:"Metodo non consentito"},405);
+ if(action==="bookmark"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ try{
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ if(action==="demo.pdf"){
+  if(u.search)return json({error:"Parametri non consentiti"},400);
+  const bytes=readerDemoPdf();return new Response(bytes,{headers:{...H,"X-Frame-Options":"SAMEORIGIN","Content-Type":"application/pdf","Content-Disposition":'inline; filename="HQSE-lettore-collaudo.pdf"',"Content-Length":String(bytes.length)}});
+ }
+ if(action==="state"){
+  const kind=u.searchParams.get("kind");if([...u.searchParams.keys()].length!==1||u.searchParams.getAll("kind").length!==1||!["demo","original"].includes(kind))return json({error:"Seleziona il documento"},400);
+  const j=await readerState(db,s,kind);return j?json(j):json({error:"Dossier originale non autorizzato o non disponibile"},403);
+ }
+ if(u.search)return json({error:"Parametri non consentiti"},400);
+ if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json({error:"JSON richiesto"},415);
+ const bytes=await labPaymentRead(r,512);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+ let b;try{b=readerInput(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)))}catch{return json({error:"JSON non valido"},400)}
+ if(!b)return json({error:"Pagina o zoom non validi"},400);
+ const v=await readerState(db,s,b.kind);if(!v)return json({error:"Dossier originale non autorizzato o non disponibile"},403);
+ const scope="reader:"+await hashHex(new TextEncoder().encode(s.id+":"+Math.floor(Date.now()/60000)));
+ if(!await requestBudget(db,scope,60))return json({error:"Troppe richieste"},429,{"Retry-After":"60"});
+ const stmt="INSERT INTO hqse_reader_bookmarks(session_id,kind,document_sha,page,zoom) SELECT id,?,?,?,? FROM sessions WHERE id=? AND test=1 AND (?='demo' OR EXISTS(SELECT 1 FROM hqse_reader_grants g WHERE g.session_id=sessions.id AND g.document_sha=? AND g.revoked_at IS NULL AND g.expires_at>unixepoch())) ON CONFLICT(session_id,kind) DO UPDATE SET document_sha=excluded.document_sha,page=excluded.page,zoom=excluded.zoom,updated_at=unixepoch()";
+ const result=await db.prepare(stmt).bind(b.kind,v.documentSha,b.page,b.zoom,s.id,b.kind,v.documentSha).run();if(result.success!==true||result.meta?.changes!==1)return json({error:"Salvataggio non autorizzato"},403);
+ const saved=await readerState(db,s,b.kind);return saved?json(saved):json({error:"Segnalibro non disponibile"},403);
+ }catch{return json({error:"Lettore temporaneamente non disponibile"},503)}
+}
+function readerPage(){return '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Consultazione documenti</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.5 system-ui}main{max-width:1100px;margin:auto;padding:16px}section{border:1px solid #dfe4ef;border-radius:16px;background:white;padding:16px;margin:12px 0}label{display:block;margin:10px 0}button,input,select{font:inherit;min-height:44px;max-width:100%;padding:8px}button{border:1px solid #4530a0;border-radius:10px;color:#4530a0;background:white;margin:4px}button:disabled{opacity:.5}a{color:#4530a0;display:inline-block;padding:10px}iframe{width:100%;height:68vh;border:1px solid #ccd3e0;border-radius:12px}#index{max-height:210px;overflow:auto}#index button{text-align:left}input[type=search]{width:100%}strong{overflow-wrap:anywhere}[hidden]{display:none!important}:focus-visible{outline:3px solid #5143bd;outline-offset:3px}@media(max-width:520px){main{padding:10px}section{padding:12px}iframe{height:55vh}}</style></head><body><main><p>HQSE FREEDOM 300 · CONSULTAZIONE PROTETTA</p><h1>Il tuo dossier</h1><p>Il documento di collaudo contiene 79 pagine sintetiche, non il dossier originale. Quest’ultimo richiede una specifica autorizzazione, il controllo d’integrità e il completamento dell’orientamento. Nessuna consultazione di prova equivale a firma o presa visione dell’originale.</p><section><button id="start" type="button">Avvia o riprendi sessione</button><button id="demo" type="button" disabled>Documento sintetico</button><button id="original" type="button" disabled>Dossier originale autorizzato</button><p id="status" role="status" aria-live="polite"></p></section><section id="reader" hidden><h2 id="title"></h2><p id="position"></p><label for="page">Pagina (1–79)</label><input id="page" type="number" min="1" max="79" value="1"><label for="zoom">Zoom PDF</label><select id="zoom"><option value="75">75%</option><option value="100" selected>100%</option><option value="125">125%</option><option value="150">150%</option><option value="200">200%</option></select><button id="prev" type="button">Precedente</button><button id="next" type="button">Successiva</button><button id="save" type="button">Salva segnalibro e visualizza</button><p><a id="open" target="_blank" rel="noopener noreferrer">Apri PDF nel lettore del dispositivo</a></p><p id="text"></p><iframe id="pdf" title="Documento PDF"></iframe><p>Zoom, ricerca nel testo e indice del PDF dipendono anche dal lettore nativo; se il dispositivo non incorpora il PDF, aprilo in una nuova scheda. Il segnalibro memorizza la pagina selezionata qui, non lo scorrimento interno al lettore nativo.</p><label for="search">Cerca nell’indice del documento di prova / numero pagina</label><input id="search" type="search" maxlength="80"><div id="index" aria-label="Indice pagine"></div><button id="hide" type="button">Chiudi documento</button></section><p><a href="/orientamento">Orientamento</a> · <a href="/">Torna alla Super App</a></p></main><script src="/lettore-dossier.js" defer></script></body></html>'}
+function readerClient(){
+ const $=id=>document.getElementById(id),el=(tag,value)=>{const a=document.createElement(tag);a.textContent=value;return a};
+ let state=null,started=false,busy=false,url=null,generation=0;
+ const note=t=>$("status").textContent=t;
+ function close(){generation++;if(url)URL.revokeObjectURL(url);url=null;state=null;$("pdf").src="about:blank";$("open").removeAttribute("href");$("reader").hidden=true;$("index").replaceChildren();$("text").textContent="";$("search").value=""}
+ function buttons(){for(const id of ["start","demo","original","save","prev","next"])$(id).disabled=busy||({start:false,demo:!started,original:!started,save:!state,prev:!state||state.page===1,next:!state||state.page===79}[id])}
+ async function api(path,body){const opts={cache:"no-store",credentials:"same-origin",redirect:"error"};if(body!==undefined){opts.method="POST";opts.headers={"Content-Type":"application/json"};opts.body=JSON.stringify(body)}const r=await fetch(path,opts),j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non disponibile");return j}
+ function index(){if(!state)return;const q=$("search").value.trim().toLocaleLowerCase("it");$("index").replaceChildren();for(const x of state.index.filter(x=>!q||[x.title,x.text||"",String(x.page)].join(" ").toLocaleLowerCase("it").includes(q))){const b=el("button",x.page+" · "+x.title);b.type="button";b.onclick=()=>void run(()=>save(x.page,state.zoom));$("index").append(b)}}
+ function render(){if(!state||!url)return;$("title").textContent=state.kind==="demo"?"Documento sintetico di prova":"Dossier originale autorizzato";$("page").value=state.page;$("zoom").value=String(state.zoom);$("position").textContent="Pagina "+state.page+" / 79 · zoom "+state.zoom+"%"+(state.updatedAt?" · segnalibro salvato":"");const fragment="#page="+state.page+"&zoom="+state.zoom;$("pdf").src=url+fragment;$("open").href=url+fragment;$("text").textContent=state.kind==="demo"?state.index[state.page-1].title+" — "+state.index[state.page-1].text:"Per la ricerca nel contenuto usa il lettore PDF nativo, se disponibile.";$("reader").hidden=false;index();buttons()}
+ async function load(kind){close();const gen=generation,v=await api("/api/reader/state?kind="+kind);const r=await fetch(v.source,{cache:"no-store",credentials:"same-origin",redirect:"error"});if(!r.ok||!(r.headers.get("Content-Type")||"").includes("application/pdf"))throw Error("Documento non disponibile");const blob=await r.blob();if(gen!==generation)return;url=URL.createObjectURL(blob);state=v;render()}
+ async function save(page,zoom){if(!state)return;const g=generation,v=await api("/api/reader/bookmark",{kind:state.kind,page,zoom});if(g!==generation)return;state=v;render()}
+ async function run(fn){if(busy)return;busy=true;buttons();try{await fn();note("Consultazione di prova aggiornata.")}catch(err){note(err.message)}finally{busy=false;buttons()}}
+ $("start").onclick=()=>void run(async()=>{await api("/api/start",{});started=true;await load("demo")});$("demo").onclick=()=>void run(()=>load("demo"));$("original").onclick=()=>void run(()=>load("original"));$("prev").onclick=()=>void run(()=>save(state.page-1,state.zoom));$("next").onclick=()=>void run(()=>save(state.page+1,state.zoom));$("save").onclick=()=>void run(()=>save(Number($("page").value),Number($("zoom").value)));$("search").oninput=index;$("hide").onclick=()=>{close();buttons()};window.addEventListener("pagehide",close);buttons();
+}
+async function readerReleaseFetch(r,e,ctx){
+ const u=new URL(r.url),p=u.pathname;
+ if(p.startsWith("/api/reader/"))return readerApi(r,e);
+ if(r.method==="GET"&&p==="/lettore-dossier")return html(readerPage());
+ if(r.method==="GET"&&p==="/lettore-dossier.js")return new Response("("+readerClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ if(p==="/api/document/dossier"&&r.method==="GET"||p==="/api/document-status"&&r.method==="GET"||p==="/api/review"&&r.method==="POST"){
+  try{
+   if(p==="/api/review"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+   const s=await getSession(r,e.DB);if(!s||s.test!==1||!completeQ(JSON.parse(s.answers)))return json({error:"Completa il questionario"},403);
+   if(!await readerOriginalGrant(e.DB,s))return p==="/api/document-status"?json({dossier:false,offer:false,authorizationRequired:true}):json({error:"Autorizzazione individuale al dossier richiesta"},403);
+   const response=await archiveReleaseFetch(r,e,ctx);
+   if(response.ok&&!await readerOriginalGrant(e.DB,s))return json({error:"Autorizzazione scaduta o revocata"},403);
+   return response;
+  }catch{return json({error:"Autorizzazione dossier non verificabile"},503)}
+ }
+ const res=await archiveReleaseFetch(r,e,ctx);if(!res.ok||r.method!=="GET")return res;
+ if(p==="/health")return json({...await res.json(),version:"0.27.0-turbo",releaseId:"hqse-027-reader-20261215-a",protectedDossierReader:true,syntheticReaderPages:79,originalSessionGrantRequired:true});
+ if(["/","/orientamento","/onboarding-test","/fascicolo-test"].includes(p))return html((await res.text()).replace("</main>",'<p><a href="/lettore-dossier">Lettore dossier e segnalibro di prova</a></p></main>'));
+ return res;
+}
+export {readerDemoIndex,readerDemoPdf,readerInput,readerOriginalGrant};
+export default {fetch:readerReleaseFetch,scheduled:integratedSafetyScheduled};
