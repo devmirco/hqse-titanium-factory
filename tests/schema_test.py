@@ -197,4 +197,41 @@ class SchemaTests(unittest.TestCase):
                 self.assertEqual(sum(pool.map(attempt,range(31))),30)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM enrollments").fetchone()[0],0)
             db.close()
+
+    def test_relationship_consent_preview_and_withdrawal(self):
+        s=self.lab_candidate(501)
+        self.db.execute("INSERT INTO hqse_lab_relationship(session_id,channel,notice_version) VALUES(?,'written','DEMO-1')",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_relationship SET marketing_revision=2,marketing_at=unixepoch(),revision=2 WHERE session_id=?",(s,))
+        self.db.execute("UPDATE hqse_lab_relationship SET verified_demo_at=unixepoch(),revision=2 WHERE session_id=?",(s,))
+        self.db.execute("UPDATE hqse_lab_relationship SET marketing_revision=3,marketing_at=unixepoch(),revision=3 WHERE session_id=?",(s,))
+        insert="INSERT OR IGNORE INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,consent_revision,available_at) VALUES(?,'voluntary:3:welcome','welcome','voluntary',3,unixepoch())"
+        self.db.execute(insert,(s,))
+        self.db.execute(insert,(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_preview_outbox").fetchone()[0],1)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_preview_outbox SET status='sent' WHERE session_id=?",(s,))
+        self.db.execute("UPDATE hqse_lab_relationship SET marketing_revision=0,marketing_at=NULL,revision=4 WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,consent_revision,available_at) VALUES(?,'voluntary:3:roles','roles','voluntary',3,unixepoch())",(s,))
+        self.db.execute("UPDATE hqse_lab_relationship SET marketing_revision=5,marketing_at=unixepoch(),revision=5 WHERE session_id=?",(s,))
+        self.db.execute("UPDATE hqse_lab_applications SET status='withdrawn_test',withdrawn=CURRENT_TIMESTAMP WHERE session_id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT marketing_revision,revision,cancelled_at IS NOT NULL FROM hqse_lab_relationship WHERE session_id=?",(s,)).fetchone(),(0,6,1))
+        self.assertEqual([x[0] for x in self.db.execute("SELECT event FROM hqse_lab_relationship_events WHERE session_id=? ORDER BY revision",(s,))],['requested','demo_verified','marketing_opt_in','marketing_revoked','marketing_opt_in','withdrawn'])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_relationship_events SET event='cancelled' WHERE session_id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0],0)
+        self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
+        for table in ('hqse_lab_relationship','hqse_lab_relationship_events','hqse_lab_preview_outbox'):
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0],0)
+    def test_relationship_real_session_and_stale_consent_denied(self):
+        self.db.execute("INSERT INTO sessions(id,test) VALUES('not-a-test',0)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_relationship(session_id,channel,notice_version) VALUES('not-a-test','written','DEMO-1')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,available_at) VALUES('not-a-test','contact:verify','contact_verify','transactional',unixepoch())")
+        s=self.lab_candidate(502)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,consent_revision,available_at) VALUES(?,'voluntary:1:welcome','welcome','voluntary',1,unixepoch())",(s,))
+
 if __name__=='__main__': unittest.main(verbosity=2)

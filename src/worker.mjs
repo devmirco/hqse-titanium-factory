@@ -965,4 +965,151 @@ async function caseReleaseFetch(r,e,ctx){
  return res;
 }
 export {individualCaseInput,individualCaseText,syntheticPaymentCopy,nextCandidateAction};
-export default {fetch:caseReleaseFetch,scheduled:integratedSafetyScheduled};
+
+const RELATION_NOTICE="DEMO-1";
+const RELATION_TEMPLATES=Object.freeze({
+ contact_verify:["Verifica dimostrativa del contatto","Usa il codice di prova mostrato nella pagina. Non è stato spedito alcun messaggio."],
+ orientation_requested:["Richiesta di orientamento di prova","La modalità preferita è registrata nella sessione. Nessuna prenotazione o comunicazione reale."],
+ contact_demo_verified:["Benvenuto nel percorso di prova","La simulazione del controllo del contatto è completata. Nessun indirizzo reale è stato verificato."],
+ application_received:["Richiesta di prova registrata","Consulta lo stato e la prossima azione. Non costituisce ammissione o iscrizione."],
+ withdrawal_received:["Ritiro della richiesta di prova","La richiesta è ritirata; nessun contatto promozionale e nessun posto reale occupato."],
+ requirements_followup:["Approfondimento da preparare","La revisione sintetica richiede chiarimenti. Consulta la prossima azione senza inviare dati reali."],
+ contract_copy:["Copia delle dichiarazioni di prova","La bozza individuale e le dichiarazioni sintetiche sono consultabili nel fascicolo. Non è un contratto concluso."],
+ payment_simulated:["Ricevuta sintetica verificata","Il caso di collaudo è stato confermato. Nessun bonifico è stato ricevuto."],
+ onboarding_preview:["Anteprima di benvenuto dopo conferma sintetica","La checklist tecnica è completa in prova. Nessuna ammissione o iscrizione reale."],
+ welcome:["Benvenuto: esplora il tuo percorso","Consulta liberamente le informazioni pubbliche. Puoi interrompere queste anteprime in ogni momento."],
+ roles:["Opportunità professionali","Esplora i diversi ruoli e verifica i requisiti prima di scegliere."],
+ program:["I sette percorsi","Valuta contenuti e prerequisiti; le qualifiche non sono automatiche."],
+ time:["Organizza il tuo tempo","Usa la stima orientativa e valuta la compatibilità con i tuoi impegni."],
+ questions:["Le tue domande","Consulta le risposte informative e scegli se desideri un approfondimento."],
+ choice:["Scegli liberamente il prossimo passo","Valuta eventuali percorsi complementari o continuità formativa solo se ti interessano. Nessun rinnovo automatico e nessun obbligo."]
+});
+const RELATION_SEQUENCE=Object.freeze([["welcome",0],["roles",2],["program",5],["time",9],["questions",14],["choice",21]]);
+function relationshipRowView(row,withdrawn=false){
+ if(!row)return null;
+ return {channel:row.channel,noticeVersion:row.notice_version,requestedAt:row.requested_at,demoVerified:row.verified_demo_at!==null,identityVerified:false,emailVerified:false,revision:row.revision,marketingOptIn:!withdrawn&&row.cancelled_at===null&&row.marketing_revision>0,cancelled:withdrawn||row.cancelled_at!==null};
+}
+function previewRowView(row,current,withdrawn,now=Math.floor(Date.now()/1000)){
+ const t=RELATION_TEMPLATES[row.kind];if(!t||row.status!=="preview_only")return null;
+ const voluntary=row.purpose==="voluntary";
+ const suppressed=voluntary&&(!current||withdrawn||current.cancelled_at!==null||current.verified_demo_at===null||current.marketing_revision!==row.consent_revision);
+ const status=suppressed?"suppressed":row.available_at>now?"scheduled":"preview_only";
+ return {kind:row.kind,purpose:row.purpose,availableAt:row.available_at,status,subject:t[0],body:status==="preview_only"?t[1]:null,send:false};
+}
+async function relationState(db,id){
+ return db.prepare("SELECT * FROM hqse_lab_relationship WHERE session_id=?").bind(id).first();
+}
+async function relationWithdrawn(db,id){
+ return !!(await db.prepare("SELECT 1 AS withdrawn FROM hqse_lab_applications WHERE session_id=? AND status='withdrawn_test'").bind(id).first());
+}
+async function relationPreviewResponse(db,id){
+ const [c,withdrawn,rows,events]=await Promise.all([relationState(db,id),relationWithdrawn(db,id),db.prepare("SELECT kind,purpose,consent_revision,available_at,status FROM hqse_lab_preview_outbox WHERE session_id=? ORDER BY available_at,event_key LIMIT 180").bind(id).all(),db.prepare("SELECT revision,event,created_at FROM hqse_lab_relationship_events WHERE session_id=? ORDER BY revision DESC LIMIT 50").bind(id).all()]);
+ const previews=rows.results.map(x=>previewRowView(x,c,withdrawn)).filter(Boolean);
+ return {test:true,commercialEnrollmentEnabled:false,deliveryEnabled:false,providerVerified:false,realContact:false,identityVerified:false,emailVerified:false,withdrawn,noticeVersion:RELATION_NOTICE,contact:relationshipRowView(c,withdrawn),previews,events:events.results};
+}
+async function reconcileRelationship(db,s){
+ const id=s.id;
+ const trans=(key,kind,select,params)=>db.prepare("INSERT OR IGNORE INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,available_at) "+select).bind(...params);
+ const statements=[
+ trans("contact_verify","contact_verify","SELECT session_id,'contact:verify','contact_verify','transactional',requested_at FROM hqse_lab_relationship WHERE session_id=?",[id]),
+ trans("orientation_requested","orientation_requested","SELECT session_id,'contact:orientation','orientation_requested','transactional',requested_at FROM hqse_lab_relationship WHERE session_id=?",[id]),
+ trans("contact_demo_verified","contact_demo_verified","SELECT session_id,'contact:demo_verified','contact_demo_verified','transactional',verified_demo_at FROM hqse_lab_relationship WHERE session_id=? AND verified_demo_at IS NOT NULL",[id]),
+ trans("application_received","application_received","SELECT session_id,'application:'||event_key,kind,'transactional',created_at FROM hqse_lab_message_intents WHERE session_id=?",[id]),
+ trans("requirements_followup","requirements_followup","SELECT v.session_id,'review:'||v.revision,'requirements_followup','transactional',COALESCE(unixepoch(v.created),unixepoch()) FROM hqse_lab_review_events v JOIN hqse_lab_applications a ON a.session_id=v.session_id WHERE v.session_id=? AND v.state='needs_information' AND a.status='submitted_test'",[id]),
+ trans("contract_copy","contract_copy","SELECT session_id,'contract:'||sha,'contract_copy','transactional',COALESCE(unixepoch(accepted_at),unixepoch()) FROM lab_acceptances WHERE session_id=? AND kind='TEST_ONLY'",[id]),
+ trans("payment_simulated","payment_simulated","SELECT session_id,'payment:'||contract_sha,'payment_simulated','transactional',COALESCE(unixepoch(simulated),unixepoch()) FROM hqse_lab_payment_cases WHERE session_id=? AND status='simulated_confirmed'",[id])
+ ];
+ if(completeQ(JSON.parse(s.answers)))statements.push(trans("onboarding_preview","onboarding_preview","SELECT a.session_id,'onboarding:preview','onboarding_preview','transactional',unixepoch() FROM hqse_lab_applications a JOIN hqse_lab_candidate_reviews v ON v.session_id=a.session_id WHERE a.session_id=? AND a.status='submitted_test' AND v.state='reviewed' AND EXISTS(SELECT 1 FROM hqse_lab_payment_cases p WHERE p.session_id=a.session_id AND p.status='simulated_confirmed')",[id]));
+ for(const [kind,days] of RELATION_SEQUENCE)statements.push(db.prepare("INSERT OR IGNORE INTO hqse_lab_preview_outbox(session_id,event_key,kind,purpose,consent_revision,available_at) SELECT c.session_id,'voluntary:'||c.marketing_revision||':'||?,?,'voluntary',c.marketing_revision,c.marketing_at+? FROM hqse_lab_relationship c WHERE c.session_id=? AND c.marketing_revision>0 AND c.verified_demo_at IS NOT NULL AND c.cancelled_at IS NULL AND NOT EXISTS(SELECT 1 FROM hqse_lab_applications a WHERE a.session_id=c.session_id AND a.status='withdrawn_test')").bind(kind,kind,days*86400,id));
+ await db.batch(statements);
+}
+function relationBody(action,b){
+ if(!b||typeof b!=="object"||Array.isArray(b))return false;
+ const keys=Object.keys(b),exact=a=>keys.length===a.length&&a.every(k=>Object.hasOwn(b,k)),revision=()=>Number.isSafeInteger(b.revision)&&b.revision>=1;
+ if(action==="request")return exact(["channel","noticeVersion","ack"])&&["written","call"].includes(b.channel)&&b.noticeVersion===RELATION_NOTICE&&b.ack===true;
+ if(action==="verify")return exact(["revision","code"])&&revision()&&b.code==="HQSE-DEMO";
+ if(action==="consent")return exact(["revision","optIn"])&&revision()&&typeof b.optIn==="boolean";
+ if(action==="cancel")return exact(["revision","ack"])&&revision()&&b.ack===true;
+ return action==="refresh"&&exact([]);
+}
+async function relationshipApi(r,e){
+ const u=new URL(r.url),action=u.pathname.split("/").pop(),db=e.DB;
+ if(!["status","request","verify","consent","cancel","refresh"].includes(action))return json({error:"Percorso non disponibile"},404);
+ if(r.method!==(action==="status"?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(u.search)return json({error:"Parametri non consentiti"},400);
+ if(action!=="status"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ try{
+ const s=await getSession(r,db);if(!s||s.test!==1)return json({error:"Sessione sintetica richiesta"},401);
+ if(action==="status")return json(await relationPreviewResponse(db,s.id));
+ if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json({error:"JSON richiesto"},415);
+ const bytes=await labPaymentRead(r,512);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+ let b;try{b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes))}catch{return json({error:"JSON non valido"},400)}
+ if(!relationBody(action,b))return json({error:"Usa esclusivamente le opzioni sintetiche previste"},400);
+ // Revocation and cancellation remain available even if the request budget is exhausted.
+ if(action!=="cancel"&&!(action==="consent"&&b.optIn===false)){
+  const key="relation:"+await hashHex(new TextEncoder().encode(s.id+":"+Math.floor(Date.now()/60000)));
+  if(!await requestBudget(db,key,30))return json({error:"Troppe richieste; riprova fra un minuto"},429,{"Retry-After":"60"});
+ }
+ const c=await relationState(db,s.id),withdrawn=await relationWithdrawn(db,s.id);
+ if(action==="request"){
+  if(withdrawn||c?.cancelled_at!==null&&c)return json({error:"Richiesta chiusa; nessun contatto"},409);
+  if(c&&c.channel!==b.channel)return json({error:"Preferenza già registrata"},409);
+  await db.prepare("INSERT OR IGNORE INTO hqse_lab_relationship(session_id,channel,notice_version) SELECT id,?,'DEMO-1' FROM sessions WHERE id=? AND test=1 AND NOT EXISTS(SELECT 1 FROM hqse_lab_applications a WHERE a.session_id=? AND a.status='withdrawn_test')").bind(b.channel,s.id,s.id).run();
+ }else if(action!=="refresh"){
+  if(!c)return json({error:"Registra prima una richiesta di prova"},409);
+  if(c.cancelled_at!==null||withdrawn){if(action==="cancel"||action==="consent"&&b.optIn===false)return json(await relationPreviewResponse(db,s.id));return json({error:"Richiesta chiusa; nessun contatto"},409)}
+  const unchanged=action==="verify"&&c.verified_demo_at!==null||action==="consent"&&Boolean(c.marketing_revision)===b.optIn;
+  if(!unchanged){
+   // A negative choice wins over any stale revision: opt-out must not be obstructed.
+   let row;
+   if(action==="cancel")row=await db.prepare("UPDATE hqse_lab_relationship SET cancelled_at=unixepoch(),marketing_revision=0,marketing_at=NULL,revision=revision+1 WHERE session_id=? AND cancelled_at IS NULL RETURNING revision").bind(s.id).first();
+   else if(action==="consent"&&!b.optIn)row=await db.prepare("UPDATE hqse_lab_relationship SET marketing_revision=0,marketing_at=NULL,revision=revision+1 WHERE session_id=? AND cancelled_at IS NULL AND marketing_revision>0 RETURNING revision").bind(s.id).first();
+   else{
+    if(b.revision!==c.revision)return json({error:"Stato aggiornato: ricarica prima di continuare"},409);
+    if(action==="verify")row=await db.prepare("UPDATE hqse_lab_relationship SET verified_demo_at=unixepoch(),revision=revision+1 WHERE session_id=? AND revision=? AND cancelled_at IS NULL AND verified_demo_at IS NULL RETURNING revision").bind(s.id,c.revision).first();
+    else{
+     if(c.verified_demo_at===null)return json({error:"Completa prima il controllo dimostrativo"},409);
+     row=await db.prepare("UPDATE hqse_lab_relationship SET marketing_revision=revision+1,marketing_at=unixepoch(),revision=revision+1 WHERE session_id=? AND revision=? AND cancelled_at IS NULL AND verified_demo_at IS NOT NULL AND marketing_revision=0 RETURNING revision").bind(s.id,c.revision).first();
+    }
+   }
+   if(!row&&action!=="cancel"&&!(action==="consent"&&!b.optIn))return json({error:"Stato modificato: aggiorna la pagina"},409);
+  }
+ }
+ await reconcileRelationship(db,s);
+ return json(await relationPreviewResponse(db,s.id));
+ }catch{return json({error:"Servizio di prova non disponibile; nessuna comunicazione inviata"},503)}
+}
+function relationshipPage(){return '<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HQSE | Relazione e preferenze di prova</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.6 system-ui}main{max-width:820px;margin:auto;padding:20px}section{border:1px solid #dfe4ef;border-radius:20px;background:#fff;margin:16px 0;padding:20px}h1{font-size:clamp(28px,6vw,45px)}button,select{min-height:44px;font:inherit;border:1px solid #5940aa;border-radius:12px;padding:10px;background:white;color:#4530a0;margin:6px 0;max-width:100%}button:disabled{opacity:.55}label{display:block;margin:10px 0}article{border-top:1px solid #ddd;padding:12px 0}a{color:#4530a0}:focus-visible{outline:3px solid #5940aa;outline-offset:3px}[hidden]{display:none!important}.notice{border-left:4px solid #b66b09;padding:12px;background:#fff8e6}</style><main><p>HQSE FREEDOM 300 · SOLO COLLAUDO</p><h1>Le tue preferenze</h1><p class="notice">Nessun contatto reale, nessuna email inviata, nessuna identità o iscrizione verificata. Prezzo e informazioni restano consultabili senza contatto o consenso.</p><section><h2>Informativa di prova DEMO-1</h2><p>Registriamo solo una preferenza fittizia, un controllo dimostrativo, la tua scelta separata sulle anteprime e gli eventi tecnici della sessione sintetica. Nessun campo nome o indirizzo email. La sessione scade dopo sette giorni di inattività; puoi eliminare i dati sintetici con il comando sottostante. Nessuna consegna reale. Informativa commerciale definitiva ancora da approvare.</p><button id="start" type="button">Avvia o riprendi sessione di prova</button><div id="requestForm" hidden><label for="channel">Preferenza facoltativa per il futuro orientamento</label><select id="channel"><option value="written">Risposta scritta</option><option value="call">Colloquio</option></select><label><input id="notice" type="checkbox"> Ho letto l’informativa di prova e richiedo volontariamente questa simulazione.</label><button id="request" type="button" disabled>Registra preferenza</button></div><p id="contact"></p><div id="verifyForm" hidden><p>Codice dimostrativo mostrato qui: <strong>HQSE-DEMO</strong>. Non è stato inviato per email.</p><button id="verify" type="button">Conferma il controllo dimostrativo</button></div></section><section id="preferences" hidden><h2>Scelta facoltativa e separata</h2><p>Le anteprime volontarie non sono necessarie per orientamento, candidatura o accesso alle informazioni. Puoi revocare la scelta in qualsiasi momento.</p><label><input id="opt" type="checkbox"> Acconsento soltanto alla simulazione delle anteprime informative facoltative.</label><button id="saveConsent" type="button">Registra scelta</button><button id="revoke" type="button">Revoca anteprime volontarie</button><button id="cancel" type="button">Interrompi richiesta di prova</button></section><section><h2>Coda e anteprime</h2><p>Solo eventi sintetici: nessun destinatario e nessun invio. Le anteprime volontarie sono mostrate solo se dovute e non revocate.</p><button id="refresh" type="button" disabled>Aggiorna anteprime da eventi registrati</button><div id="previews"></div><details><summary>Registro delle preferenze</summary><ol id="events"></ol></details></section><p id="status" role="status" aria-live="polite"></p><button id="erase" type="button" disabled>Elimina la sessione e i dati di prova</button><p><a href="/orientamento">Catalogo e condizioni</a> · <a href="/onboarding-test">Checklist avvio</a> · <a href="/candidatura-test">Candidatura di prova</a></p></main><script src="/relazione-test.js" defer></script></html>'}
+function relationshipClient(){
+ const $=id=>document.getElementById(id),el=(tag,value)=>{const a=document.createElement(tag);a.textContent=value;return a};let current=null,started=false,busy=false;
+ const endpoint="/api/lab/relationship/",note=t=>$("status").textContent=t;
+ async function api(path,body){const options={cache:"no-store",credentials:"same-origin",redirect:"error"};if(body!==undefined){options.method="POST";options.headers={"Content-Type":"application/json"};options.body=JSON.stringify(body)}const r=await fetch(path,options),j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non disponibile");return j}
+ function buttons(){const c=current?.contact;for(const id of ["start","request","verify","saveConsent","revoke","cancel","refresh","erase"])$(id).disabled=busy||({start:false,request:!started||!!c||current?.withdrawn||!$("notice").checked,verify:!c||c.demoVerified||c.cancelled,saveConsent:!c?.demoVerified||c.cancelled,revoke:!c||c.cancelled||!c.marketingOptIn,cancel:!c||c.cancelled,refresh:!started,erase:!started}[id]);}
+ function render(j){current=j;const c=j.contact;$("requestForm").hidden=!started||!!c||j.withdrawn;$("verifyForm").hidden=!c||c.demoVerified||c.cancelled;$("preferences").hidden=!c||c.cancelled;$("contact").textContent=j.withdrawn?"Richiesta ritirata. Nessun contatto.":!c?"Nessuna preferenza registrata.":c.cancelled?"Richiesta interrotta.":(c.demoVerified?"Controllo dimostrativo completato; email reale non verificata.":"Preferenza registrata; verifica dimostrativa da completare.")+" Anteprime facoltative: "+(c.marketingOptIn?"attive":"disattive")+".";
+ $("opt").checked=!!c?.marketingOptIn;$("opt").disabled=!c?.demoVerified||c.cancelled;
+ $("previews").replaceChildren();for(const p of j.previews){const a=el("article","");a.append(el("h3",p.subject),el("p",(p.purpose==="voluntary"?"Facoltativa":"Di servizio")+" · "+({preview_only:"Solo anteprima",scheduled:"Programmato in prova",suppressed:"Revocata o soppressa"}[p.status])+" · "+new Date(p.availableAt*1000).toLocaleString("it-IT")));if(p.body)a.append(el("p",p.body));$("previews").append(a)}
+ if(!j.previews.length)$("previews").append(el("p","Nessun evento di prova disponibile."));
+ $("events").replaceChildren();for(const v of j.events)$("events").append(el("li",({requested:"Preferenza registrata",demo_verified:"Controllo dimostrativo",marketing_opt_in:"Scelta facoltativa attivata",marketing_revoked:"Scelta revocata",cancelled:"Richiesta interrotta",withdrawn:"Richiesta ritirata"}[v.event]||"Evento")+" · "+new Date(v.created_at*1000).toLocaleString("it-IT")));buttons();}
+ async function run(fn){if(busy)return;busy=true;buttons();try{await fn();note("Stato di prova aggiornato. Nessun invio.")}catch(err){note(err.message)}finally{busy=false;buttons()}}
+ $("start").onclick=()=>run(async()=>{await api("/api/start",{});started=true;render(await api(endpoint+"status"))});
+ $("notice").onchange=buttons;$("request").onclick=()=>run(async()=>render(await api(endpoint+"request",{channel:$("channel").value,noticeVersion:"DEMO-1",ack:$("notice").checked})));
+ $("verify").onclick=()=>run(async()=>render(await api(endpoint+"verify",{revision:current.contact.revision,code:"HQSE-DEMO"})));
+ $("saveConsent").onclick=()=>run(async()=>render(await api(endpoint+"consent",{revision:current.contact.revision,optIn:$("opt").checked})));
+ $("revoke").onclick=()=>run(async()=>render(await api(endpoint+"consent",{revision:current.contact.revision,optIn:false})));
+ $("cancel").onclick=()=>{if(confirm("Interrompere il contatto di prova e revocare le anteprime?"))void run(async()=>render(await api(endpoint+"cancel",{revision:current.contact.revision,ack:true})))};
+ $("refresh").onclick=()=>run(async()=>render(await api(endpoint+"refresh",{})));
+ $("erase").onclick=()=>{if(confirm("Eliminare tutti i dati sintetici di questa sessione?"))void run(async()=>{await api("/api/delete",{});started=false;current=null;$("contact").textContent="Sessione eliminata.";$("requestForm").hidden=true;$("verifyForm").hidden=true;$("preferences").hidden=true;$("notice").checked=false;$("previews").replaceChildren();$("events").replaceChildren()})};
+ buttons();
+}
+async function relationshipReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(p.startsWith("/api/lab/relationship/"))return relationshipApi(r,e);
+ if(r.method==="GET"&&p==="/relazione-test")return html(relationshipPage());
+ if(r.method==="GET"&&p==="/relazione-test.js")return new Response("("+relationshipClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ const res=await caseReleaseFetch(r,e,ctx);if(!res.ok||r.method!=="GET")return res;
+ if(p==="/health")return json({...await res.json(),version:"0.25.0-turbo",releaseId:"hqse-025-relationship-20261215-a",relationshipLab:true,syntheticPreviewOutbox:true,realEmailDelivery:false});
+ if(["/","/orientamento","/candidatura","/candidatura-test","/onboarding-test","/fascicolo-test"].includes(p))return html((await res.text()).replace("</main>",'<p><a href="/relazione-test">Preferenze, orientamento e comunicazioni di prova</a></p></main>'));
+ return res;
+}
+export {relationBody,previewRowView,relationshipRowView,RELATION_SEQUENCE};
+export default {fetch:relationshipReleaseFetch,scheduled:integratedSafetyScheduled};
