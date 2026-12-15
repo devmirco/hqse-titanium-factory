@@ -10,7 +10,7 @@ assert.equal(health.offerMode,'web-only');
 for(let n=1;n<=24;n++){let p=await (await get('/api/turbo/pricing?n='+n)).json();assert.equal(p.installments,n);assert.equal(p.initialCents+p.regularCount*p.regularCents+p.lastCents,499700);assert.equal(p.commercialEnrollmentEnabled,false);}
 assert.equal((await fetch(origin+'/api/document/offer',{cache:'no-store',signal:AbortSignal.timeout(15000)})).status,404);
 console.log('Live TURBO pricing 24/24 and web-only offer guard verified; version '+health.version);
-assert.equal(health.faqCount,100);assert.equal(health.catalogHours,300);
+assert.equal(health.faqCount,100);assert.equal(health.catalogHours,300);assert.equal(health.syntheticPaymentLab,true);
 const catalog=await (await get('/api/turbo/catalog')).json();assert.equal(catalog.catalog.length,7);assert.equal(catalog.catalog.reduce((n,x)=>n+x.hours,0),300);assert.equal(catalog.commercialEnrollmentEnabled,false);
 const closer=await (await get('/api/turbo/faq')).json();assert.equal(closer.items.length,100);assert.equal(new Set(closer.items.map(x=>x.q)).size,100);assert.equal(closer.commercialEnrollmentEnabled,false);
 const orient=await (await get('/orientamento')).text();assert.equal((orient.match(/class="faq"/g)||[]).length,100);new Script(await (await get('/faq.js')).text());
@@ -27,7 +27,21 @@ try{
   const profile=await (await get('/api/profile')).json();assert.ok(profile);
   const preview=await (await get('/api/turbo/offer-preview')).json();assert.equal(preview.preview,true);assert.equal(preview.documentMode,'web');assert.equal(preview.bonuses.length,7);assert.equal(preview.valueStack.reduce((s,x)=>s+x.estimatedCents,0),1034300);assert.equal(preview.bonusDetails.reduce((s,x)=>s+x.estimatedCents,0),263000);assert.equal(preview.bonusDetails.length,7);assert.equal(preview.mentoring.hours,12);assert.equal(preview.mentoring.months,3);assert.equal(preview.professionalRoadmapMonths,36);assert.equal(preview.faqCount,100);assert.equal(preview.commercialEnrollmentEnabled,false);
   await post('/api/complete',{},409);
-  for(const n of [1,24]){const d=await (await post('/api/lab/draft',{n})).json();assert.equal(d.sha,createHash('sha256').update(d.text).digest('hex'));const a=await (await post('/api/lab/accept',{sha:d.sha,ack:true,specific:true})).json();assert.equal(a.test,true);assert.equal(a.identityVerified,false);}
+  for(const n of [1,24]){const d=await (await post('/api/lab/draft',{n})).json();assert.equal(d.sha,createHash('sha256').update(d.text).digest('hex'));const a=await (await post('/api/lab/accept',{sha:d.sha,ack:true,specific:true})).json();assert.equal(a.test,true);assert.equal(a.identityVerified,false);if(n===24){
+    const sha=d.sha, endpoint='/api/lab/payment/';
+    const c=await (await post(endpoint+'create',{sha})).json();assert.equal(c.test,true);assert.equal(c.status,'created');assert.equal(c.realPayment,false);assert.equal(c.realEnrollment,false);assert.equal(c.schedule.length,24);assert.equal(c.schedule.reduce((s,x)=>s+x.amountCents,0),450000);
+    const repeat=await (await post(endpoint+'create',{sha})).json();assert.equal(repeat.reference,c.reference);
+    await post(endpoint+'simulate',{sha,confirm:true},409);
+    const fixture=await get(endpoint+'fixture?sha='+sha);assert.equal(fixture.headers.get('content-type'),'application/pdf');const bytes=new Uint8Array(await fixture.arrayBuffer());assert.match(new TextDecoder().decode(bytes),/SYNTHETIC FILE - NOT A PAYMENT RECEIPT/);
+    const raw=async(payload,status)=>{const r=await fetch(origin+endpoint+'receipt?sha='+sha,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/pdf'},body:payload,signal:AbortSignal.timeout(15000)});assert.equal(r.status,status);return r.json();};
+    await raw(new TextEncoder().encode('not the canonical test PDF'),422);
+    const received=await raw(bytes,200);assert.equal(received.status,'receipt_received');assert.equal(received.receiptSha,createHash('sha256').update(bytes).digest('hex'));
+    const repeated=await raw(bytes,200);assert.equal(repeated.receiptSha,received.receiptSha);
+    const confirmed=await (await post(endpoint+'simulate',{sha,confirm:true})).json();assert.equal(confirmed.status,'simulated_confirmed');assert.equal(confirmed.realPayment,false);assert.equal(confirmed.realEnrollment,false);assert.equal(confirmed.commercialEnrollmentEnabled,false);
+    const again=await (await post(endpoint+'simulate',{sha,confirm:true})).json();assert.equal(again.simulatedAt,confirmed.simulatedAt);
+    const firstCookie=cookie;cookie='';try{const other=await post('/api/start',{});cookie=other.headers.get('set-cookie').split(';')[0];assert.notEqual(cookie,firstCookie);const denied=await fetch(origin+endpoint+'fixture?sha='+sha,{headers:{Cookie:cookie},cache:'no-store',signal:AbortSignal.timeout(15000)});assert.equal(denied.status,404);}finally{if(cookie)await post('/api/delete',{});cookie=firstCookie;}
+    console.log('Live P3 accepted synthetic contract, canonical PDF, rejection, receipt, simulated confirmation, idempotence and session isolation verified');
+  }}
   console.log('Live synthetic funnel, persistence and contract lab checked');
 }finally{if(cookie)await post('/api/delete',{});}
 console.log('Live staging smoke verified; commercial gate remains closed.');
