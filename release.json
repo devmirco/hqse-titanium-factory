@@ -1,7 +1,7 @@
 {
   "environment": "staging",
   "commercialEnrollmentEnabled": false,
-  "publicSourceSha": "c3e3be8851f8696c0aebdc50cea1a1a83072c10acb1594096aa408047824f815",
+  "publicSourceSha": "96f222e35241577d7806f16df3768e9507c4383b06fc3cfa8ae2491fa4cef8d8",
   "baseDeployedSha": "845d8dd50e6e35e7e715df76bb1eb68d80a1fa7801e4ac88bb186535b80224ee",
   "expectedDeployedSha": "845d8dd50e6e35e7e715df76bb1eb68d80a1fa7801e4ac88bb186535b80224ee",
   "version": "0.25.0-turbo",

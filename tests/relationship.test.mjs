@@ -33,3 +33,10 @@ test('new API rejects arbitrary identifying fields and oversized requests before
  assert.equal((await worker.fetch(req(' '.repeat(513)),env)).status,413);
  assert.equal(calls.every(x=>x.includes('FROM sessions')),true);
 });
+
+test('opt-out never depends on a stale client revision or an unused request budget',async()=>{
+ const calls=[];const state={channel:'written',notice_version:'DEMO-1',requested_at:1,verified_demo_at:2,cancelled_at:null,revision:4,marketing_revision:0};
+ const db={prepare(sql){const stmt={sql,bind(){return this},async first(){calls.push(sql);if(sql.includes('FROM sessions'))return {id:sid,test:1,answers:'{}'};if(sql.includes('SELECT * FROM hqse_lab_relationship'))return {...state};if(sql.includes('SELECT 1 AS withdrawn'))return null;if(sql.includes('SET marketing_revision=0'))return {revision:5};throw Error('Unexpected query '+sql)}};return stmt},async batch(stmts){if(stmts[0].sql.startsWith('INSERT'))return stmts.map(()=>({results:[]}));return [{results:[state]},{results:[]},{results:[]},{results:[]}]}};
+ const req=new Request(origin+'/api/lab/relationship/consent',{method:'POST',headers:{Origin:origin,Cookie:'hqse='+sid,'Content-Type':'application/json'},body:JSON.stringify({revision:1,optIn:false})});
+ const r=await worker.fetch(req,{DB:db});assert.equal(r.status,200);assert.ok(calls.some(s=>s.includes('SET marketing_revision=0')));assert.ok(calls.every(s=>!s.includes('hqse_request_budget')));
+});

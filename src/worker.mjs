@@ -1003,7 +1003,7 @@ async function relationWithdrawn(db,id){
  return !!(await db.prepare("SELECT 1 AS withdrawn FROM hqse_lab_applications WHERE session_id=? AND status='withdrawn_test'").bind(id).first());
 }
 async function relationPreviewResponse(db,id){
- const [c,withdrawn,rows,events]=await Promise.all([relationState(db,id),relationWithdrawn(db,id),db.prepare("SELECT kind,purpose,consent_revision,available_at,status FROM hqse_lab_preview_outbox WHERE session_id=? ORDER BY available_at,event_key LIMIT 180").bind(id).all(),db.prepare("SELECT revision,event,created_at FROM hqse_lab_relationship_events WHERE session_id=? ORDER BY revision DESC LIMIT 50").bind(id).all()]);
+ const [contacts,withdrawals,rows,events]=await db.batch([db.prepare("SELECT * FROM hqse_lab_relationship WHERE session_id=?").bind(id),db.prepare("SELECT 1 AS withdrawn FROM hqse_lab_applications WHERE session_id=? AND status=\'withdrawn_test\'").bind(id),db.prepare("SELECT o.kind,o.purpose,o.consent_revision,o.available_at,o.status FROM hqse_lab_preview_outbox o LEFT JOIN hqse_lab_relationship c ON c.session_id=o.session_id WHERE o.session_id=? ORDER BY CASE WHEN o.purpose=\'transactional\' THEN 0 WHEN o.consent_revision=c.marketing_revision THEN 1 ELSE 2 END,o.available_at,o.event_key LIMIT 180").bind(id),db.prepare("SELECT revision,event,created_at FROM hqse_lab_relationship_events WHERE session_id=? ORDER BY revision DESC LIMIT 50").bind(id)]);const c=contacts.results[0]||null,withdrawn=withdrawals.results.length>0;
  const previews=rows.results.map(x=>previewRowView(x,c,withdrawn)).filter(Boolean);
  return {test:true,commercialEnrollmentEnabled:false,deliveryEnabled:false,providerVerified:false,realContact:false,identityVerified:false,emailVerified:false,withdrawn,noticeVersion:RELATION_NOTICE,contact:relationshipRowView(c,withdrawn),previews,events:events.results};
 }
@@ -1058,7 +1058,7 @@ async function relationshipApi(r,e){
  }else if(action!=="refresh"){
   if(!c)return json({error:"Registra prima una richiesta di prova"},409);
   if(c.cancelled_at!==null||withdrawn){if(action==="cancel"||action==="consent"&&b.optIn===false)return json(await relationPreviewResponse(db,s.id));return json({error:"Richiesta chiusa; nessun contatto"},409)}
-  const unchanged=action==="verify"&&c.verified_demo_at!==null||action==="consent"&&Boolean(c.marketing_revision)===b.optIn;
+  const unchanged=action==="verify"&&c.verified_demo_at!==null||action==="consent"&&b.optIn===true&&Boolean(c.marketing_revision);
   if(!unchanged){
    // A negative choice wins over any stale revision: opt-out must not be obstructed.
    let row;
