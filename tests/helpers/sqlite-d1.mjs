@@ -79,25 +79,8 @@ export function issueGrant(sqlite, role) {
   return {token,id,role,table,revoke(){sqlite.prepare(`UPDATE ${table} SET revoked_at=unixepoch() WHERE id=?`).run(id);}};
 }
 
-// Models browser cookie persistence without exposing credentials to the test log.
-// The existing candidate-only client remains unchanged for session-ID assertions.
-export function createCookieClient(env, {origin='https://hqse.example.invalid'} = {}) {
-  const jar=new Map();
-  return {
-    get cookie(){return [...jar].map(([key,value])=>key+'='+value).join('; ');},
-    set cookie(value){jar.clear();for(const part of value.split(';')){const i=part.indexOf('=');if(i>0)jar.set(part.slice(0,i).trim(),part.slice(i+1).trim());}},
-    async request(path, {body, method=body===undefined?'GET':'POST', headers={},raw,originHeader=true}={}) {
-      const requestHeaders=new Headers({...jar.size?{Cookie:this.cookie}:{},...method==='POST'&&originHeader?{Origin:origin}:{},...body!==undefined?{'Content-Type':'application/json'}:{},...headers});
-      const response=await worker.fetch(new Request(origin+path,{method,headers:requestHeaders,...['GET','HEAD'].includes(method)?{}:{body:raw??(body===undefined?undefined:JSON.stringify(body))}}),env,{waitUntil(){}});
-      for(const setCookie of response.headers.getSetCookie()){
-        const [pair,...attributes]=setCookie.split(';'),i=pair.indexOf('='),name=pair.slice(0,i),value=pair.slice(i+1);
-        if(attributes.some(x=>/^\s*Max-Age=0\s*$/i.test(x)))jar.delete(name);else jar.set(name,value);
-      }
-      return response;
-    },
-    async json(path,options){const response=await this.request(path,options);return {status:response.status,headers:response.headers,value:await response.json()};}
-  };
-}
+// Reuse the same browser-style cookie persistence for administrative sessions.
+export const createCookieClient=createClient;
 
 export async function completeOrientation(client) {
   const source=await(await client.request('/app.js')).text();

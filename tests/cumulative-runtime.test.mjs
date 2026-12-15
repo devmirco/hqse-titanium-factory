@@ -21,6 +21,10 @@ test('real candidate sessions: safe cookie, reload persistence, expiry, new iden
   await completeOrientation(candidate);const originalCookie=candidate.cookie;
   const reload=createClient(db.env);reload.cookie=originalCookie;const profile=await checked(reload,'/api/profile');assert.ok(profile.result);
   const before=await checked(reload,'/api/start',{});assert.equal(reload.cookie,originalCookie);assert.equal(Object.keys(before.answers).length,10);
+  const ambiguous=createClient(db.env);ambiguous.cookie=originalCookie+'; '+originalCookie;
+  await checked(ambiguous,'/api/profile',undefined,403);await checked(ambiguous,'/api/start',{});assert.notEqual(ambiguous.cookie,originalCookie);
+  const malformed=createClient({DB:{prepare(){throw Error('Malformed cookie must be rejected before database access');}}});malformed.cookie='hqse='+'a'.repeat(36);
+  await checked(malformed,'/api/profile',undefined,403);
   db.sqlite.prepare("UPDATE sessions SET updated=datetime('now','-8 days') WHERE id=?").run(originalCookie.slice(5));
   await checked(candidate,'/api/profile',undefined,403);await checked(candidate,'/api/reader/state?kind=demo',undefined,401);
   await checked(candidate,'/api/lab/application/status',undefined,401);

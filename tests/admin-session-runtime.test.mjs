@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import worker from '../src/worker.mjs';
 import {createTestDatabase,createCookieClient,createClient,completeOrientation,candidateInput,issueGrant} from './helpers/sqlite-d1.mjs';
 
-const origin='https://hqse.example.invalid',prefix='/api/admin/auth/';
+const prefix='/api/admin/auth/';
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const roles=['viewer','reviewer','case_auditor'];
 const endpoints=['/api/admin/summary','/api/admin/review/queue','/api/admin/archive/list'];
@@ -21,8 +20,8 @@ test('real admin authentication: all three scoped roles, secure cookie, hashed s
   for(let i=0;i<roles.length;i++){
     const grant=issueGrant(db.sqlite,roles[i]),client=createCookieClient(db.env),response=await login(client,grant);
     const setCookie=response.headers.get('Set-Cookie');
-    assert.match(setCookie,/^__Host-hqse_admin=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
-    assert.doesNotMatch(setCookie,/Domain=/i);
+    assert.ok(/^__Host-hqse_admin=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=\d+$/.test(setCookie),'Session cookie must have all required attributes');
+    assert.ok(!/Domain=/i.test(setCookie),'Host session cookie must have no Domain attribute');
     const token=client.cookie.split('=')[1],record=db.sqlite.prepare('SELECT * FROM hqse_admin_sessions WHERE token_hash=?').get(digest(token));
     assert.equal(record.grant_id,grant.id);assert.equal(record.role,grant.role);
     assert.ok(record.expires_at>record.created&&record.expires_at<=record.created+900);
@@ -42,12 +41,12 @@ test('real admin authentication: all three scoped roles, secure cookie, hashed s
 test('real admin authentication: rotation revokes the old cookie, logout is idempotent and audit is immutable',async t=>{
   const db=createTestDatabase();t.after(()=>db.close());const grant=issueGrant(db.sqlite,'viewer'),client=createCookieClient(db.env);
   await login(client,grant);const oldCookie=client.cookie;await login(client,grant);const activeCookie=client.cookie;
-  assert.ok(activeCookie!==oldCookie,'A repeated login must rotate the protected cookie');
+  assert.ok(activeCookie!==oldCookie,'Successful login must rotate the cookie');
   const replay=createCookieClient(db.env);replay.cookie=oldCookie;await checked(replay,prefix+'status',undefined,401);
   assert.deepEqual(db.sqlite.prepare('SELECT kind FROM hqse_admin_session_events ORDER BY id').all().map(row=>row.kind),['login','logout','login']);
   await checked(client,prefix+'logout',{},403,{headers:{Origin:'https://unrelated.invalid'}});
   await checked(client,endpoints[0]);
-  const logout=await checked(client,prefix+'logout',{});assert.equal(logout.value.loggedOut,true);assert.equal(client.cookie,'');assert.match(logout.headers.get('Set-Cookie'),/Max-Age=0$/);
+  const logout=await checked(client,prefix+'logout',{});assert.equal(logout.value.loggedOut,true);assert.equal(client.cookie.length,0);assert.ok(/Max-Age=0$/.test(logout.headers.get('Set-Cookie')));
   await checked(client,prefix+'logout',{});
   replay.cookie=activeCookie;await checked(replay,endpoints[0],undefined,401);
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) n FROM hqse_admin_session_events WHERE kind='logout'").get().n,2);
@@ -62,9 +61,9 @@ test('real admin authentication: lifetime never exceeds parent grant and expiry 
   let seconds=Math.floor(Date.now()/1000);db.sqlite.function('unixepoch',()=>seconds);t.mock.method(Date,'now',()=>seconds*1000);
   const client=createCookieClient(db.env),grant=issueGrant(db.sqlite,'viewer');
   db.sqlite.prepare('UPDATE hqse_admin_view_grants SET expires_at=unixepoch()+45 WHERE id=?').run(grant.id);
-  const response=await login(client,grant);assert.equal(response.value.sessionMaxAgeSeconds,45);assert.match(response.headers.get('Set-Cookie'),/Max-Age=45$/);
+  const response=await login(client,grant);assert.equal(response.value.sessionMaxAgeSeconds,45);assert.ok(/Max-Age=45$/.test(response.headers.get('Set-Cookie')));
   const cookie=client.cookie;seconds+=46;await checked(client,endpoints[0],undefined,401);
-  client.cookie=cookie;await checked(client,prefix+'status',undefined,401);assert.equal(client.cookie,'');
+  client.cookie=cookie;await checked(client,prefix+'status',undefined,401);assert.equal(client.cookie.length,0);
   await checked(client,prefix+'login',{role:grant.role,token:grant.token},401);
 });
 
@@ -125,9 +124,9 @@ test('real admin authentication: login throttle is bounded, separate by source, 
 test('real admin authentication: failed rotation transaction preserves current login; retry creates one replacement',async t=>{
   const db=createTestDatabase();t.after(()=>db.close());const client=createCookieClient(db.env),grant=issueGrant(db.sqlite,'viewer');await login(client,grant);
   const before=client.cookie;db.failNext(/INSERT INTO hqse_admin_sessions/);
-  await checked(client,prefix+'login',{role:grant.role,token:grant.token},503);assert.ok(client.cookie===before,'A failed rotation must retain the existing cookie');
+  await checked(client,prefix+'login',{role:grant.role,token:grant.token},503);assert.ok(client.cookie===before,'Failed transaction must preserve the current cookie');
   await checked(client,prefix+'status');assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM hqse_admin_session_events').get().n,1);
-  await login(client,grant);assert.ok(client.cookie!==before,'A successful retry must rotate the protected cookie');
+  await login(client,grant);assert.ok(client.cookie!==before,'Successful retry must rotate the cookie');
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM hqse_admin_sessions WHERE revoked_at IS NULL').get().n,1);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM hqse_admin_session_events').get().n,3);grant.revoke();
 });

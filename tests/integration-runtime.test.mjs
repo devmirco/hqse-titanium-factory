@@ -178,7 +178,7 @@ test('real Worker and SQLite: failed transaction rollback, safe retry, temporary
   const retry=await checked(c,'/api/lab/payment/create',{sha:draft.sha});assert.equal(retry.status,'created');
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM hqse_lab_payment_cases').get().n,1);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM hqse_lab_payment_events').get().n,1);
-  db.failNext(/FROM sessions/);await checked(c,'/api/lab/application/status',undefined,500);
+  db.failNext(/FROM sessions/);await checked(c,'/api/lab/application/status',undefined,503);
   await checked(c,'/api/lab/application/status');await checked(c,'/api/complete',{},409);
   assert.equal(db.sqlite.prepare('SELECT active FROM cohorts WHERE id=1').get().active,0);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM enrollments').get().n,0);

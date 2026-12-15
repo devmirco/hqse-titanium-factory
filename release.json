@@ -1,12 +1,13 @@
 {
   "environment": "staging",
   "commercialEnrollmentEnabled": false,
-  "publicSourceSha": "33af2e047503e977135ef9a14bee397fb0c698cd4754d2ac833d20d863e12198",
+  "publicSourceSha": "1701a3d2fbcd1b4fa6633955560162879d875ca79c48c4fea5fcbfeaabeb182b",
   "baseDeployedSha": "50b566bc879ab9607638a5a29a1020c00e27d664d536256bdbee96eff5385918",
-  "expectedDeployedSha": "7aa1f03787c68e781f914462344cd5e40b9b404c0af90d9896200c674129b9c5",
-  "version": "0.29.0-hyperdrive",
-  "releaseId": "hqse-029-cumulative-20261215",
+  "expectedDeployedSha": "1427c81a36e982d0c92f4ab8b1502e359c021beb74f72f9ad1779dc96a796a62",
+  "version": "0.29.0-cascade",
+  "releaseId": "hqse-029-cascade-20261215-c",
   "hydrationRequired": true,
   "liveSmokeReady": true,
-  "protocol": "single-commit-v1"
+  "protocol": "single-commit-v1",
+  "swarmProtocol": "SWARM TRE v3"
 }
