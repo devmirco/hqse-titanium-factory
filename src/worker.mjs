@@ -510,4 +510,70 @@ async function dossierReleaseFetch(r,e,ctx){
  return res;
 }
 export {storeCanonicalDossier};
-export default {fetch:dossierReleaseFetch,scheduled:hqseFactoryScheduled};
+
+
+function reviewLabPage(){
+return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE | Revisione richieste di prova</title><style>*{box-sizing:border-box}body{margin:0;background:#f8f9fd;color:#14243a;font:17px/1.5 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:20px 16px 70px}.rain{height:6px;border-radius:20px;background:linear-gradient(90deg,#ff4b57,#ff9b32,#ffd740,#22c77c,#30b8eb,#6659f5,#be4ae9)}section,article{background:white;border:1px solid #dfe4ef;border-radius:16px;padding:18px;margin:12px 0}.notice{background:#fff8e6;border-left:4px solid #b66b09;padding:14px}button{background:#5940aa;color:#fff;border:0;border-radius:10px;font:inherit;font-weight:650;min-height:44px;padding:10px 16px;cursor:pointer;margin:8px 8px 0 0}button.alt{background:white;color:#422693;border:1px solid #5940aa}button:disabled{opacity:.55;cursor:not-allowed}input,select{width:100%;max-width:650px;font:inherit;border:1px solid #8994ac;border-radius:10px;padding:12px}label{display:block;font-weight:650;margin-bottom:8px}.muted{color:#4d5a70}.ref{font-family:monospace;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px}dt{font-weight:650}dd{margin:0}a{color:#4530a0}[hidden]{display:none!important}:focus-visible{outline:3px solid #5946cd;outline-offset:3px}</style></head><body><main><div class="rain"></div><p>HQSE FREEDOM 300</p><h1>Revisione richieste di prova</h1><p class="notice"><strong>Ambiente di collaudo.</strong> Le decisioni sono esclusivamente sintetiche. Non vengono concessi posti, inviate comunicazioni o verificate identità reali. La chiave di revisione è distinta dall'accesso al riepilogo.</p><section id="login"><h2>Accesso riservato</h2><form id="reviewLogin"><label for="key">Chiave temporanea di revisione</label><input id="key" type="password" maxlength="64" autocomplete="off" spellcheck="false" required><button>Accedi</button></form></section><p id="status" role="status" aria-live="polite"></p><section id="queue" hidden><div><button id="refresh">Aggiorna</button><button class="alt" id="logout">Blocca</button></div><p id="updated" class="muted"></p><label for="filter">Stato della richiesta</label><select id="filter"><option value="all">Tutte</option><option value="pending">Da esaminare</option><option value="needs_information">Da approfondire</option><option value="reviewed">Esaminata</option><option value="closed">Chiusa</option><option value="withdrawn">Ritirata</option></select><div id="rows"></div><button class="alt" id="prev" disabled>Indietro</button><button class="alt" id="next" disabled>Avanti</button></section><p><a href="/admin">Torna al riepilogo amministrativo</a></p></main><script src="/admin-review.js" defer></script></body></html>`;
+}
+function reviewLabClient(){
+ const $=id=>document.getElementById(id),el=(tag,txt,cls)=>{let n=document.createElement(tag);if(txt!==undefined)n.textContent=String(txt);if(cls)n.className=cls;return n};
+ let key="",generation=0,busy=false,page=0;
+ const status=t=>$("status").textContent=t;
+ const names={pending:"Da esaminare",needs_information:"Da approfondire",reviewed:"Esaminata",closed:"Chiusa",withdrawn:"Ritirata"};
+ const nextAction={pending:"Esamina le preferenze e individua i requisiti da verificare.",needs_information:"Prepara le domande di approfondimento; nessun invio automatico.",reviewed:"Documenta il prossimo orientamento, senza ammissione.",closed:"Nessuna ulteriore azione di prova.",withdrawn:"Rispetta il ritiro. Nessun contatto."};
+ const labels={requestKind:"Obiettivo",availability:"Tempo",requirements:"Requisiti dichiarati",contactPreference:"Modalità"};
+ const opts={requestKind:{orientation:"Orientamento",future_application:"Futura candidatura"},availability:{under5:"Meno di 5 ore/settimana","5to10":"5–10 ore/settimana",over10:"Più di 10 ore/settimana",undecided:"Da definire"},requirements:{to_verify:"Da verificare",documents_available:"Documentazione da esaminare",needs_guidance:"Orientamento necessario"},contactPreference:{written:"Scritto",call:"Colloquio",undecided:"Da definire"}};
+ function lock(t="Pannello bloccato."){generation++;key="";page=0;$("key").value="";$("rows").replaceChildren();$("queue").hidden=true;$("login").hidden=false;$("updated").textContent="";status(t);}
+ async function api(path,body){const r=await fetch("/api/admin/review/"+path,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+key,...(body===undefined?{}:{"Content-Type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:"same-origin",redirect:"error"});if(r.status===401||r.status===403){lock("Accesso scaduto o non autorizzato.");return null}const j=await r.json();if(!r.ok)throw Error(j.error||"Operazione non riuscita.");return j;}
+ function render(j){$("rows").replaceChildren();$("updated").textContent="Pagina "+(j.page+1)+" · chiave valida fino al "+new Date(j.accessExpiresAt).toLocaleString("it-IT");if(!j.rows.length)$("rows").append(el("p","Nessuna richiesta di prova per questo filtro."));for(const row of j.rows){const card=el("article"),dl=el("dl");card.append(el("h3",names[row.state]),el("p",row.reference,"ref"));for(const [k,l] of Object.entries(labels)){let box=el("div");box.append(el("dt",l),el("dd",opts[k][row[k]]||"Da verificare"));dl.append(box)}card.append(dl,el("p","Prossima azione: "+nextAction[row.state]),el("p","Revisione "+row.revision+" · "+row.created,"muted"));const history=el("details"),sum=el("summary","Storico delle revisioni"),historyList=el("ol");history.append(sum,historyList);for(const h of row.history)historyList.append(el("li",names[h.state]+" · revisione "+h.revision+" · "+h.created));if(!row.history.length)historyList.append(el("li","Nessuna revisione registrata."));card.append(history);if(row.state!=="closed"&&row.state!=="withdrawn"){for(const state of ["needs_information","reviewed","closed"]){if(state===row.state)continue;const b=el("button",names[state],state==="closed"?"alt":"");b.type="button";b.onclick=()=>{if(state==="closed"&&!confirm("Chiudere definitivamente questa richiesta di prova?"))return;void run(async()=>{const result=await api("transition",{reference:row.reference,revision:row.revision,state});if(result){await load();status("Revisione di prova registrata.");}})};card.append(b)}}$("rows").append(card)}$("prev").disabled=j.page===0;$("next").disabled=!j.hasNext;$("queue").hidden=false;$("login").hidden=true;status("Dati di collaudo aggiornati.");}
+ async function load(){const current=generation;const j=await api("queue?page="+page+"&state="+encodeURIComponent($("filter").value));if(j&&generation===current)render(j)}
+ async function run(fn){if(busy||!key)return;busy=true;const current=generation;try{await fn()}catch(err){if(current===generation){status(err.message);if($("queue").hidden)lock(err.message)}}finally{busy=false}}
+ $("reviewLogin").onsubmit=e=>{e.preventDefault();if(busy)return;key=$("key").value.trim();$("key").value="";if(!/^[a-f0-9]{64}$/.test(key)){lock("Formato chiave non valido.");return;}page=0;void run(load)};
+ $("refresh").onclick=()=>void run(load);$("logout").onclick=()=>lock();$("filter").onchange=()=>{if(!busy){page=0;void run(load)}};$("prev").onclick=()=>{if(!busy&&page>0){page--;void run(load)}};$("next").onclick=()=>{if(!busy){page++;void run(load)}};window.addEventListener("pagehide",()=>lock());
+}
+async function reviewLabGrant(r,db){
+ const token=(r.headers.get("Authorization")||"").match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)return null;
+ const digest=await hashHex(new TextEncoder().encode(token));
+ const g=await db.prepare("SELECT id,expires_at FROM hqse_lab_review_grants WHERE token_hash=? AND revoked_at IS NULL AND expires_at>unixepoch()").bind(digest).first();
+ if(!g||!Number.isSafeInteger(g.expires_at)||g.expires_at<=Math.floor(Date.now()/1000))return null;return g;
+}
+async function reviewLabApi(r,e){
+ const u=new URL(r.url),action=u.pathname.split("/").pop(),db=e.DB;
+ if(!["queue","transition"].includes(action))return json({error:"Percorso non disponibile"},404);
+ if(r.method!==(action==="queue"?"GET":"POST"))return json({error:"Metodo non consentito"},405);
+ if(action==="transition"&&r.headers.get("Origin")!==u.origin)return json({error:"Origine non autorizzata"},403);
+ try{
+  const g=await reviewLabGrant(r,db);if(!g)return json({error:"Accesso non autorizzato"},401,{"WWW-Authenticate":"Bearer"});
+  if(action==="queue"){
+   const pageText=u.searchParams.get("page")??"0",state=u.searchParams.get("state")??"all";
+   if(!/^(?:0|[1-9]\d{0,2})$/.test(pageText)||!["all","pending","needs_information","reviewed","closed","withdrawn"].includes(state)||[...u.searchParams.keys()].some(k=>!["page","state"].includes(k)))return json({error:"Filtro non valido"},400);
+   const page=Number(pageText);
+   const result=await db.prepare("WITH q AS (SELECT a.session_id,a.reference,a.request_kind,a.availability,a.requirements,a.contact_preference,a.created,CASE WHEN a.status='withdrawn_test' THEN 'withdrawn' ELSE COALESCE(v.state,'pending') END state,COALESCE(v.revision,0) revision FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id LEFT JOIN hqse_lab_candidate_reviews v ON v.session_id=a.session_id WHERE s.test=1) SELECT reference,request_kind,availability,requirements,contact_preference,created,state,revision,COALESCE((SELECT json_group_array(json_object('state',h.state,'revision',h.revision,'created',h.created)) FROM (SELECT state,revision,created FROM hqse_lab_review_events WHERE session_id=q.session_id ORDER BY revision DESC LIMIT 10) h),'[]') history FROM q WHERE (?='all' OR state=?) ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'needs_information' THEN 1 WHEN 'reviewed' THEN 2 WHEN 'closed' THEN 3 ELSE 4 END,created DESC,reference LIMIT 51 OFFSET ?").bind(state,state,page*50).all();
+   const audit=await db.prepare("INSERT INTO hqse_lab_review_reads(grant_id) SELECT id FROM hqse_lab_review_grants WHERE id=? AND revoked_at IS NULL AND expires_at>unixepoch()").bind(g.id).run();
+   if(!audit.success||audit.meta?.changes!==1)return json({error:"Accesso non autorizzato"},401);
+   const rows=result.results.slice(0,50).map(a=>({reference:a.reference,requestKind:a.request_kind,availability:a.availability,requirements:a.requirements,contactPreference:a.contact_preference,created:a.created,state:a.state,revision:a.revision,history:JSON.parse(a.history)}));
+   return json({test:true,commercialEnrollmentEnabled:false,page,hasNext:result.results.length>50,accessExpiresAt:new Date(g.expires_at*1000).toISOString(),rows});
+  }
+  if(u.search)return json({error:"Parametri non consentiti"},400);
+  if((r.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return json({error:"JSON richiesto"},415);
+  const bytes=await labPaymentRead(r,512);if(!bytes)return json({error:"Richiesta troppo grande"},413);
+  let b;try{b=JSON.parse(new TextDecoder().decode(bytes))}catch{return json({error:"Dati non validi"},400)}
+  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==3||typeof b.reference!=="string"||!/^HQSE-TEST-[A-F0-9]{24}$/.test(b.reference)||!Number.isSafeInteger(b.revision)||b.revision<0||b.revision>100000||!["needs_information","reviewed","closed"].includes(b.state))return json({error:"Decisione di prova non valida"},400);
+  let update;
+  if(b.revision===0)update=await db.prepare("INSERT INTO hqse_lab_candidate_reviews(session_id,state,revision,grant_id) SELECT a.session_id,?,1,? FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.reference=? AND a.status='submitted_test' AND s.test=1 AND EXISTS(SELECT 1 FROM hqse_lab_review_grants WHERE id=? AND revoked_at IS NULL AND expires_at>unixepoch()) ON CONFLICT(session_id) DO NOTHING").bind(b.state,g.id,b.reference,g.id).run();
+  else update=await db.prepare("UPDATE hqse_lab_candidate_reviews SET state=?,revision=revision+1,grant_id=?,updated=CURRENT_TIMESTAMP WHERE revision=? AND state<>'closed' AND state<>? AND session_id IN (SELECT a.session_id FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.reference=? AND a.status='submitted_test' AND s.test=1) AND EXISTS(SELECT 1 FROM hqse_lab_review_grants WHERE id=? AND revoked_at IS NULL AND expires_at>unixepoch())").bind(b.state,g.id,b.revision,b.state,b.reference,g.id).run();
+  if(!update.success||update.meta?.changes!==1)return json({error:"Richiesta già modificata, chiusa, ritirata o non disponibile. Aggiorna la coda."},409);
+  return json({test:true,commercialEnrollmentEnabled:false,reference:b.reference,revision:b.revision+1,state:b.state});
+ }catch(err){return json({error:"Revisione di prova non disponibile"},503)}
+}
+async function crmReviewReleaseFetch(r,e,ctx){
+ const p=new URL(r.url).pathname;
+ if(r.method==="GET"&&p==="/admin/candidature")return html(reviewLabPage());
+ if(r.method==="GET"&&p==="/admin-review.js")return new Response("("+reviewLabClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
+ if(p.startsWith("/api/admin/review/"))return await reviewLabApi(r,e);
+ const res=await dossierReleaseFetch(r,e,ctx);
+ if(res.ok&&r.method==="GET"&&p==="/admin")return html((await res.text()).replace('<p><a href="/">Torna alla pagina pubblica</a></p>','<p><a href="/admin/candidature">Revisione richieste di prova (chiave dedicata)</a></p><p><a href="/">Torna alla pagina pubblica</a></p>'));
+ if(res.ok&&r.method==="GET"&&p==="/health")return json({...await res.json(),version:"0.18.0-turbo",syntheticReviewQueue:true});
+ return res;
+}
+export default {fetch:crmReviewReleaseFetch,scheduled:hqseFactoryScheduled};

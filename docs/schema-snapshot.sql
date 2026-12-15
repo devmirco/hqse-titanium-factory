@@ -63,11 +63,23 @@ created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 withdrawn TEXT,
 CHECK((status='submitted_test' AND withdrawn IS NULL) OR (status='withdrawn_test' AND withdrawn IS NOT NULL)));
 
+CREATE TABLE hqse_lab_candidate_reviews(
+session_id TEXT PRIMARY KEY REFERENCES hqse_lab_applications(session_id) ON DELETE CASCADE,
+state TEXT NOT NULL CHECK(state IN ('reviewed','needs_information','closed')),
+revision INTEGER NOT NULL CHECK(revision>=1),grant_id TEXT NOT NULL REFERENCES hqse_lab_review_grants(id),
+updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+
 CREATE TABLE hqse_lab_payment_cases(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,reference TEXT NOT NULL UNIQUE,installments INTEGER NOT NULL CHECK(installments BETWEEN 1 AND 24),status TEXT NOT NULL DEFAULT 'created' CHECK(status IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,simulated TEXT,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES lab_contracts(session_id,sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_lab_payment_events(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('created','receipt_received','simulated_confirmed')),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha,kind),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
 
 CREATE TABLE hqse_lab_payment_receipts(session_id TEXT NOT NULL,contract_sha TEXT NOT NULL,sha TEXT NOT NULL,bytes BLOB NOT NULL CHECK(length(bytes)<=8192),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,contract_sha),FOREIGN KEY(session_id,contract_sha) REFERENCES hqse_lab_payment_cases(session_id,contract_sha) ON DELETE CASCADE);
+
+CREATE TABLE hqse_lab_review_events(session_id TEXT NOT NULL REFERENCES hqse_lab_applications(session_id) ON DELETE CASCADE,revision INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('reviewed','needs_information','closed')),grant_id TEXT NOT NULL REFERENCES hqse_lab_review_grants(id),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,revision));
+
+CREATE TABLE hqse_lab_review_grants(id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE CHECK(length(token_hash)=64),created INTEGER NOT NULL DEFAULT (unixepoch()),expires_at INTEGER NOT NULL,revoked_at INTEGER,CHECK(expires_at>created));
+
+CREATE TABLE hqse_lab_review_reads(id INTEGER PRIMARY KEY AUTOINCREMENT,grant_id TEXT NOT NULL REFERENCES hqse_lab_review_grants(id),created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE hqse_swarm_mutex(name TEXT PRIMARY KEY,holder TEXT,acquired TEXT);
 
@@ -94,6 +106,14 @@ CREATE TRIGGER hqse_lab_application_no_reopen BEFORE UPDATE ON hqse_lab_applicat
 CREATE TRIGGER hqse_lab_application_session_mode BEFORE UPDATE OF test ON sessions WHEN NEW.test IS NOT 1 AND EXISTS(SELECT 1 FROM hqse_lab_applications WHERE session_id=OLD.id) BEGIN SELECT RAISE(ABORT,'Synthetic application cannot become commercial'); END;
 
 CREATE TRIGGER hqse_lab_application_test_only BEFORE INSERT ON hqse_lab_applications WHEN NOT EXISTS(SELECT 1 FROM sessions WHERE id=NEW.session_id AND test=1) BEGIN SELECT RAISE(ABORT,'Synthetic session required'); END;
+
+CREATE TRIGGER hqse_lab_review_insert_event AFTER INSERT ON hqse_lab_candidate_reviews BEGIN INSERT INTO hqse_lab_review_events(session_id,revision,state,grant_id) VALUES(NEW.session_id,NEW.revision,NEW.state,NEW.grant_id); END;
+
+CREATE TRIGGER hqse_lab_review_insert_guard BEFORE INSERT ON hqse_lab_candidate_reviews WHEN NEW.revision<>1 OR NOT EXISTS(SELECT 1 FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=NEW.session_id AND a.status='submitted_test' AND s.test=1) OR NOT EXISTS(SELECT 1 FROM hqse_lab_review_grants g WHERE g.id=NEW.grant_id AND g.revoked_at IS NULL AND g.expires_at>unixepoch()) BEGIN SELECT RAISE(ABORT,'Invalid review grant or candidate'); END;
+
+CREATE TRIGGER hqse_lab_review_update_event AFTER UPDATE ON hqse_lab_candidate_reviews BEGIN INSERT INTO hqse_lab_review_events(session_id,revision,state,grant_id) VALUES(NEW.session_id,NEW.revision,NEW.state,NEW.grant_id); END;
+
+CREATE TRIGGER hqse_lab_review_update_guard BEFORE UPDATE ON hqse_lab_candidate_reviews WHEN NEW.session_id<>OLD.session_id OR NEW.revision<>OLD.revision+1 OR OLD.state='closed' OR NEW.state=OLD.state OR NOT EXISTS(SELECT 1 FROM hqse_lab_applications a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=NEW.session_id AND a.status='submitted_test' AND s.test=1) OR NOT EXISTS(SELECT 1 FROM hqse_lab_review_grants g WHERE g.id=NEW.grant_id AND g.revoked_at IS NULL AND g.expires_at>unixepoch()) BEGIN SELECT RAISE(ABORT,'Invalid review transition'); END;
 
 CREATE TRIGGER payment_plan_max24_insert BEFORE INSERT ON payment_requests WHEN NEW.installments NOT BETWEEN 1 AND 24 BEGIN SELECT RAISE(ABORT,'Maximum 24 months'); END;
 

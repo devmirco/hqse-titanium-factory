@@ -111,4 +111,29 @@ class SchemaTests(unittest.TestCase):
         self.db.execute("DELETE FROM documents WHERE kind='dossier'")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_dossier_integrity").fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM document_chunks").fetchone()[0],0)
+    def test_synthetic_review_atomic_audit_and_terminal_state(self):
+        s=self.candidate(904)
+        self.db.execute("INSERT INTO hqse_lab_applications(session_id,reference,request_kind,availability,requirements,contact_preference) VALUES(?,?,'orientation','5to10','to_verify','written')",(s,'HQSE-TEST-'+'C'*24))
+        self.db.execute("INSERT INTO hqse_lab_review_grants(id,token_hash,expires_at) VALUES('reviewer',?,unixepoch()+3600)",('f'*64,))
+        self.db.execute("INSERT INTO hqse_lab_candidate_reviews(session_id,state,revision,grant_id) VALUES(?,'needs_information',1,'reviewer')",(s,))
+        self.db.execute("UPDATE hqse_lab_candidate_reviews SET state='reviewed',revision=2 WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_candidate_reviews SET state='closed',revision=4 WHERE session_id=?",(s,))
+        self.db.execute("UPDATE hqse_lab_candidate_reviews SET state='closed',revision=3 WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE hqse_lab_candidate_reviews SET state='reviewed',revision=4 WHERE session_id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT state FROM hqse_lab_review_events WHERE session_id=? ORDER BY revision",(s,)).fetchall(),[('needs_information',),('reviewed',),('closed',)])
+        self.db.execute("DELETE FROM sessions WHERE id=?",(s,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_review_events").fetchone()[0],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hqse_lab_candidate_reviews").fetchone()[0],0)
+    def test_review_grant_revocation_and_withdrawal(self):
+        s=self.candidate(905)
+        self.db.execute("INSERT INTO hqse_lab_applications(session_id,reference,request_kind,availability,requirements,contact_preference) VALUES(?,?,'orientation','5to10','to_verify','written')",(s,'HQSE-TEST-'+'D'*24))
+        self.db.execute("INSERT INTO hqse_lab_review_grants(id,token_hash,expires_at,revoked_at) VALUES('revoked',?,unixepoch()+3600,unixepoch())",('c'*64,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_candidate_reviews(session_id,state,revision,grant_id) VALUES(?,'reviewed',1,'revoked')",(s,))
+        self.db.execute("INSERT INTO hqse_lab_review_grants(id,token_hash,expires_at) VALUES('reviewer',?,unixepoch()+3600)",('d'*64,))
+        self.db.execute("UPDATE hqse_lab_applications SET status='withdrawn_test',withdrawn=CURRENT_TIMESTAMP WHERE session_id=?",(s,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO hqse_lab_candidate_reviews(session_id,state,revision,grant_id) VALUES(?,'reviewed',1,'reviewer')",(s,))
 if __name__=='__main__': unittest.main(verbosity=2)
