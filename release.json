@@ -3,10 +3,10 @@
   "commercialEnrollmentEnabled": false,
   "publicSourceSha": "ef13b5467c83dc5c23ba772104a7f6b41f2add2f863b49ec5f66a001d090ba0f",
   "baseDeployedSha": "7923615475bc445690e53e77eb5d58d1a2dab3de348cf647350cc01a4e444cd5",
-  "expectedDeployedSha": "7923615475bc445690e53e77eb5d58d1a2dab3de348cf647350cc01a4e444cd5",
+  "expectedDeployedSha": "528825b92715142b91efeb729ac9c35e1e6a538b1b30e1a430c589c6f4945097",
   "version": "0.27.0-turbo",
   "releaseId": "hqse-027-reader-20261215-a",
   "hydrationRequired": true,
-  "liveSmokeReady": false,
+  "liveSmokeReady": true,
   "protocol": "pre-post-v3"
 }
