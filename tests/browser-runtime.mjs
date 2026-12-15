@@ -17,7 +17,7 @@ assert.ok(executable,'An existing Chromium/Chrome executable is required; set CH
 const folder=mkdtempSync(join(tmpdir(),'hqse-browser-'));
 const evidenceDirectory=process.env.HQSE_BROWSER_EVIDENCE_DIR?resolve(process.env.HQSE_BROWSER_EVIDENCE_DIR):null;
 if(evidenceDirectory)mkdirSync(evidenceDirectory,{recursive:true});
-const results=[],browserErrors=[],grants=[],optionalCapabilities={};
+const results=[],browserErrors=[],grants=[],optionalCapabilities={},selectorAudits=[];
 let browser,connection,server,db;
 function passed(name,details={}){results.push({name,status:'PASS',...details});console.log('PASS browser: '+name);}
 
@@ -43,6 +43,21 @@ async function connectBrowser(){
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(new Error('Browser command timed out: '+method));},15000);pending.set(id,{resolve,reject,timer,method});socket.send(JSON.stringify({id,method,params,...sessionId?{sessionId}:{}}));});
   }
   return {send,close(){for(const job of pending.values()){clearTimeout(job.timer);job.reject(new Error('Browser connection closed'));}pending.clear();socket.close();}};
+}
+
+function visibleForAudit(element){
+  if(!element?.getClientRects().length||element.closest('[hidden]'))return false;
+  const style=getComputedStyle(element);
+  if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse')return false;
+  // Chromium can retain layout boxes for content inside a closed disclosure.
+  // Only descendants of its first direct summary remain exposed; check every ancestor.
+  for(let ancestor=element.parentElement;ancestor;ancestor=ancestor.parentElement){
+    if(ancestor.tagName==='DETAILS'&&!ancestor.open){
+      const summary=[...ancestor.children].find(child=>child.tagName==='SUMMARY');
+      if(!summary?.contains(element))return false;
+    }
+  }
+  return true;
 }
 
 async function createPage({width=360,height=800,mobile=true}={}){
@@ -85,9 +100,9 @@ async function createPage({width=360,height=800,mobile=true}={}){
   }
   async function checkAccessibility(name){
     const audit=await evaluate(`(()=>{
-      const visible=e=>!!e.getClientRects().length&&!e.closest('[hidden]');
+      const visible=${visibleForAudit.toString()};
       const name=e=>e.getAttribute('aria-label')||[...(e.getAttribute('aria-labelledby')||'').split(/\\s+/)].map(id=>document.getElementById(id)?.textContent||'').join('').trim()||[...(e.labels||[])].map(label=>label.textContent).join('').trim()||e.innerText?.trim()||e.getAttribute('title')||e.querySelector('img')?.getAttribute('alt')||(['submit','button'].includes(e.type)?e.value:'');
-      const controls=[...document.querySelectorAll('button,a[href],input:not([type=hidden]),select,textarea')].filter(visible);
+      const controls=[...document.querySelectorAll('button,a[href],summary,input:not([type=hidden]),select,textarea')].filter(visible);
       return {controls:controls.length,unnamed:controls.filter(e=>!name(e)).map(e=>({tag:e.tagName,id:e.id,type:e.type||null})),status:[...document.querySelectorAll('[id=status]')].filter(visible).every(e=>e.getAttribute('role')==='status'||!!e.getAttribute('aria-live'))};
     })()`);
     assert.deepEqual(audit.unnamed,[],name+' has controls without accessible names');
@@ -95,9 +110,37 @@ async function createPage({width=360,height=800,mobile=true}={}){
     await evaluate('document.activeElement?.blur();window.scrollTo(0,0)');
     await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
     await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
-    const focus=await evaluate(`(()=>{const e=document.activeElement,style=getComputedStyle(e);return {interactive:e.matches('a,button,input,select,textarea'),visible:!!e.getClientRects().length,keyboard:e.matches(':focus-visible'),outlined:style.outlineStyle!=='none'&&parseFloat(style.outlineWidth)>0};})()`);
+    const focus=await evaluate(`(()=>{const e=document.activeElement,style=getComputedStyle(e);return {interactive:e.matches('a,button,summary,input,select,textarea'),visible:(${visibleForAudit.toString()})(e),keyboard:e.matches(':focus-visible'),outlined:style.outlineStyle!=='none'&&parseFloat(style.outlineWidth)>0};})()`);
     assert.ok(focus.interactive&&focus.visible&&focus.keyboard&&focus.outlined,name+' keyboard focus must be visible');
     return {controls:audit.controls,keyboardFocus:true,namedControls:true,statusAnnouncements:true};
+  }
+  async function checkAudienceSelector(){
+    const disclosure='#punti-di-partenza',summary=disclosure+' > summary';
+    assert.equal(await evaluate('document.querySelector('+JSON.stringify(disclosure)+')?.open'),false,'Audience selector starts closed');
+    const press=async(key,code,virtual)=>{
+      await command('Input.dispatchKeyEvent',{type:key==='Enter'?'keyDown':'rawKeyDown',key,code,windowsVirtualKeyCode:virtual,...key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{}});
+      await command('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:virtual});
+    };
+    await evaluate('document.querySelector('+JSON.stringify(summary)+').focus()');await press('Enter','Enter',13);
+    await wait('document.querySelector('+JSON.stringify(disclosure)+').open','audience selector opened from keyboard');
+    const links=await evaluate(`(()=>{const visible=${visibleForAudit.toString()};return [...document.querySelectorAll('#punti-di-partenza nav a')].map(e=>({href:e.getAttribute('href'),name:e.getAttribute('aria-label')||e.innerText.trim(),visible:visible(e)}));})()`);
+    assert.equal(links.length,9,'Eight audience links and the general landing must be present');
+    assert.equal(links.filter(link=>link.href.startsWith('/per/')).length,8);
+    assert.equal(new Set(links.map(link=>link.href)).size,9);
+    assert.ok(links.every(link=>link.visible&&link.name),'Every expanded selector link must be visible and named');
+    await evaluate('document.querySelector('+JSON.stringify(summary)+').focus()');
+    for(const link of links){
+      await press('Tab','Tab',9);
+      const focus=await evaluate(`(()=>{const e=document.activeElement,style=getComputedStyle(e);return {href:e.getAttribute('href'),visible:(${visibleForAudit.toString()})(e),keyboard:e.matches(':focus-visible'),outlined:style.outlineStyle!=='none'&&parseFloat(style.outlineWidth)>0};})()`);
+      assert.equal(focus.href,link.href,'Each selector link must be reachable in keyboard order');
+      assert.ok(focus.visible&&focus.keyboard&&focus.outlined,'Every selector link needs visible keyboard focus');
+    }
+    await evaluate('document.querySelector('+JSON.stringify(summary)+').focus()');await press('Enter','Enter',13);
+    await wait('!document.querySelector('+JSON.stringify(disclosure)+').open','audience selector closed from keyboard');
+    const collapsed=await evaluate(`(()=>{const visible=${visibleForAudit.toString()},details=document.querySelector('#punti-di-partenza');return {summaryVisible:visible(details.querySelector('summary')),visibleLinks:[...details.querySelectorAll('nav a')].filter(visible).length};})()`);
+    assert.deepEqual(collapsed,{summaryVisible:true,visibleLinks:0},'Closed disclosure hides its links while retaining its summary');
+    const result={width,links:9,audiences:8,namedLinks:true,keyboardFocus:true,openedAndClosedByKeyboard:true};
+    selectorAudits.push(result);return result;
   }
   async function checkPrimaryContrast(name){
     const audit=await evaluate(`(()=>{
@@ -126,7 +169,7 @@ async function createPage({width=360,height=800,mobile=true}={}){
     }
     for(const workerSession of workerSessions.values())await connection.send('Network.emulateNetworkConditions',conditions,workerSession);
   }
-  return {command,evaluate,wait,navigate,reload,click,fill,submit,checkLayout,checkAccessibility,checkPrimaryContrast,screenshot,offline,close:()=>connection.send('Target.disposeBrowserContext',{browserContextId})};
+  return {command,evaluate,wait,navigate,reload,click,fill,submit,checkLayout,checkAccessibility,checkAudienceSelector,checkPrimaryContrast,screenshot,offline,close:()=>connection.send('Target.disposeBrowserContext',{browserContextId})};
 }
 
 async function observeNativePdf(page){
@@ -167,7 +210,7 @@ try{
   db=createTestDatabase();server=await serveWorker(db.env);connection=await connectBrowser();
   const version=await connection.send('Browser.getVersion');
   const candidate=await createPage();
-  await candidate.navigate('/');await candidate.checkLayout('Home');await candidate.checkAccessibility('Home');
+  await candidate.navigate('/');await candidate.checkLayout('Home');await candidate.checkAccessibility('Home');await candidate.checkAudienceSelector();
   await candidate.click('#start');
   for(let answer=0;answer<10;answer++){
     await candidate.wait('document.querySelectorAll("#app .option").length>0','orientation choice '+(answer+1));
@@ -250,10 +293,10 @@ try{
   const additionalViewports=[];
   for(const width of [320,390,1440]){
     const page=await createPage({width,height:900,mobile:width<600}),routes=[];
-    for(const path of ['/',...mobilePaths]){await page.navigate(path);await page.checkLayout(path);routes.push({path,...await page.checkAccessibility(path),contrast:await page.checkPrimaryContrast(path)});}
+    for(const path of ['/',...mobilePaths]){await page.navigate(path);await page.checkLayout(path);if(path==='/')await page.checkAudienceSelector();routes.push({path,...await page.checkAccessibility(path),contrast:await page.checkPrimaryContrast(path)});}
     additionalViewports.push({width,routes});await page.close();
   }
-  passed('public and laboratory pages fit four viewports, expose named controls, visible keyboard focus and primary text contrast',{viewports:[320,360,390,1440],routes:mobilePaths.length,accessibility,additionalViewports,scope:'Targeted browser checks; composite contrast unresolved where reported; no general WCAG conformance claim'});
+  passed('public and laboratory pages fit four viewports, expose named controls, visible keyboard focus and primary text contrast',{viewports:[320,360,390,1440],routes:mobilePaths.length,accessibility,additionalViewports,audienceSelectors:selectorAudits,scope:'Targeted browser checks; composite contrast unresolved where reported; no general WCAG conformance claim'});
 
   await candidate.navigate('/');
   await candidate.wait('!!navigator.serviceWorker.controller','installed and controlling service worker');
