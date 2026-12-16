@@ -63,11 +63,20 @@ try {
   const context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();watch(page);
   await page.goto(server.origin+'/lettore-dossier');await page.locator('#start').click();await visible(page,'#reader');
   assert.equal(await page.locator('#index button').count(),79);
+  const fontSize=()=>page.locator('#text').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+  const size=await fontSize();
+  for(const [term,n] of [['79',1],['Pagina 28 di 79',1],['NESSUNA   iscrizione',79],['Pagina 89',0]]){
+    await page.locator('#search').fill(term);
+    assert.equal(await page.locator('#index button').count(),n);
+  }
   await page.locator('#search').fill('Competenze');assert.equal(await page.locator('#index button').count(),10);
   await page.locator('#index button').first().click();await page.waitForFunction(()=>document.querySelector('#position').textContent.includes('Pagina 31 / 79'));
   await page.locator('#zoom').selectOption('150');await page.locator('#save').click();await page.waitForFunction(()=>document.querySelector('#position').textContent.includes('zoom 150%'));
   await page.reload();await page.locator('#start').click();await visible(page,'#reader');
   assert.ok((await page.locator('#position').innerText()).includes('Pagina 31 / 79'));assert.equal(await page.locator('#zoom').inputValue(),'150');
+  assert.ok(Math.abs((await fontSize())/size-1.5)<0.01);
+  assert.match(await page.locator('#text').innerText(),/Pagina 31 di 79/);
+  assert.match(await page.locator('#index button[aria-current="page"]').innerText(),/^31 /);
   const iframe=await page.locator('#pdf').getAttribute('src');assert.ok(iframe.startsWith('blob:')&&iframe.endsWith('#page=31&zoom=150'));
   if(reportDir)await page.screenshot({path:join(reportDir,'reader-390.png'),fullPage:true});
   await page.locator('#original').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('non autorizzato'));
