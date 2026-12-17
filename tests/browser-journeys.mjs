@@ -17,12 +17,12 @@ let browser,activePage,step='browser startup',lastAction='launch',diagnostics;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const check=async(name,fn)=>{step=name;await fn();checks.push(name);};
 const selectors={viewer:{path:'/admin',form:'#loginForm',panel:'#dashboard',logout:'#logout',endpoint:'/api/admin/summary'},reviewer:{path:'/admin/candidature',form:'#reviewLogin',panel:'#queue',logout:'#logout',endpoint:'/api/admin/review/queue'},case_auditor:{path:'/admin/fascicoli',form:'#form',panel:'#archive',logout:'#lock',endpoint:'/api/admin/archive/list'}};
-async function clickApi(page,selector,path){
+async function clickApi(page,selector,path,expectedStatus=200){
   lastAction=path;
   const [response]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST',{timeout:16000}),page.locator(selector).click().catch(async error=>{
     diagnostics=await page.evaluate(selector=>{const el=document.querySelector(selector),r=el?.getBoundingClientRect(),at=r&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {target:selector,bounds:r&&{x:r.x,y:r.y,width:r.width,height:r.height},hit:at?.tagName+'#'+at?.id,viewport:{width:innerWidth,height:innerHeight,scale:visualViewport?.scale,offsetTop:visualViewport?.offsetTop,scrollY}};},selector);throw error;
   })]);
-  assert.equal(response.status(),200,path);return response.json();
+  assert.equal(response.status(),expectedStatus,path);return response.json();
 }
 async function newContext(){
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'it-IT',acceptDownloads:true});
