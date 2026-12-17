@@ -81,3 +81,24 @@ test('expired owner cannot list, save or keep intake open',async t=>{
  assert.equal((await request(visitor,'status')).value.enabled,false);
  assert.equal((await request(visitor,'send',body)).status,409);
 });
+test('persistent device stays active past a week, renews browser cookie, respects pause and revocation',async t=>{
+ const {owner,visitor,db,toggle}=await fixture(t);
+ await toggle(true);
+ db.sqlite.exec('UPDATE hqse_intake_devices SET expires=0,approved=unixepoch()-864000');
+ assert.equal((await request(visitor,'status')).value.enabled,true);
+ const r=await request(owner,'list');
+ assert.equal(r.value.expires,0);
+ assert.match(r.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=34560000/);
+ await toggle(false);assert.equal((await request(visitor,'status')).value.enabled,false);
+ await toggle(true);const cookie=owner.cookie;await request(owner,'logout',{});owner.cookie=cookie;
+ assert.equal((await request(owner,'list')).status,401);
+ assert.equal((await request(visitor,'status')).value.enabled,false);
+});
+test('case before program, value before price, disclosure before contact',async t=>{
+ const {visitor}=await fixture(t);
+ const html=await(await visitor.request('/master')).text();
+ const order=['id="goal"','id="scene"','id="programma"','<b>12 ore di mentoring','id="offerta"','4.997 €','id="terms"','id="apply"'].map(x=>html.indexOf(x));
+ assert.ok(order.every((v,i)=>v>=0&&(!i||v>order[i-1])));
+ assert.doesNotMatch(html.slice(0,order[4]),/€|4\.997/);
+ assert.match(html,/--rain:linear-gradient/);
+});

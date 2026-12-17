@@ -54,6 +54,10 @@ try{
     await page.goto(server.origin+'/master?utm_source=linkedin');
     await page.locator('#goal').selectOption({index:2});
     assert.match(await page.locator('#fit').innerText(),/120 ore/);
+    assert.match(await page.locator('#scene').innerText(),/squadre/);
+    await page.locator('#reveal summary').click();
+    assert.match(await page.locator('#answer').innerText(),/orari/);
+    assert.ok(await page.locator('#offerta').evaluate(el=>el.getBoundingClientRect().top>innerHeight));
     for(let n=1;n<=24;n++){
       await page.locator('#terms').selectOption(String(n));
       const link=new URL(await page.locator('#send').getAttribute('href'));
