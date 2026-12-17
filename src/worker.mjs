@@ -1596,7 +1596,7 @@ async function hyperdriveFetch(r,e,ctx){
  if(r.method==="GET"&&p==="/masterclass-registration.js")return new Response("("+mcRegistrationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
  const bounded=await boundedMutation(r,e);if(bounded.response)return bounded.response;
  const res=await readerReleaseFetch(bounded.request,e,ctx);if(!res.ok||r.method!=="GET")return res;
- if(p==="/health")return json({...await res.json(),version:"0.33.0-recruit",releaseId:"hqse-033-recruit-20261217-a",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
+ if(p==="/health")return json({...await res.json(),version:"0.34.0-followup",releaseId:"hqse-034-followup-20261217-a",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
  if(p==="/masterclass")return html((await res.text()).replace("</main>",MC_REG_SECTION+'</main><script src="/masterclass-registration.js" defer></script>'));
  return res;
  }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
@@ -1818,8 +1818,10 @@ async function intakeAPI(r,db){
  if(typeof b.ref!=="string"||!/^HQ-[A-F0-9]{20}$/.test(b.ref)||!Number.isSafeInteger(b.revision))return bad();
  const where=" WHERE reference=? AND revision=? AND created>unixepoch()-2592000 AND EXISTS(SELECT 1 FROM hqse_intake_devices WHERE "+OWNER_WHERE+") RETURNING reference";
  const args=[b.ref,b.revision,id];let result;
- if(op==="stage"&&exact("ref","revision","stage")&&Number.isInteger(b.stage)&&INTAKE_STAGES[b.stage]){
-  result=await db.prepare("UPDATE hqse_intake SET stage=?,updated=unixepoch(),revision=revision+1,history=json_insert(history,'$[#]',json_array(unixepoch(),?))"+where).bind(b.stage,b.stage,...args).first();
+ if(op==="stage"&&(exact("ref","revision","stage")||exact("ref","revision","stage","due"))&&Number.isInteger(b.stage)&&INTAKE_STAGES[b.stage]){
+  const due=b.due??0;
+  if((Object.hasOwn(b,"due")&&!Number.isSafeInteger(b.due))||due<0||(due&&(due<=Math.floor(Date.now()/1000)||due>Math.floor(Date.now()/1000)+2592000||b.stage===5)))return json({error:"Scegli un orario futuro entro la scadenza della scheda."},400);
+  result=await db.prepare("UPDATE hqse_intake SET stage=?,updated=unixepoch(),revision=revision+1,history=json_insert(history,'$[#]',json_array(unixepoch(),?,?))"+where.replace(" WHERE reference"," WHERE (?=0 OR (? > unixepoch() AND ? < created+2592000)) AND reference")).bind(b.stage,b.stage,due,due,due,due,...args).first();
  }else if(op==="delete"&&exact("ref","revision","confirm")&&b.confirm===true){
   result=await db.prepare("DELETE FROM hqse_intake"+where).bind(...args).first();
  }else return bad();
@@ -1839,7 +1841,7 @@ function intakeForm(){
  <label>Nome e cognome<input id="fullname" autocomplete="name" minlength="2" maxlength="70" required></label>
  <label>Email<input id="mail" type="email" autocomplete="email" maxlength="180" required></label>
  <label>Come preferisci essere ricontattato?<select id="channel"><option value="email">Email</option><option>telefono</option><option>WhatsApp</option></select></label>
- <label id="numberBox" hidden>Numero con prefisso internazionale<input type="tel" autocomplete="tel" id="number" placeholder="+39 …" maxlength="22"></label>
+ <label id="numberBox" hidden>Numero con prefisso internazionale<input type="tel" title="Inserisci il prefisso internazionale, per esempio +39" autocomplete="tel" id="number" placeholder="+39 …" maxlength="22"></label>
  <details><summary>Aggiungi titolo e tempo disponibile (facoltativo)</summary>
  <label>Titolo di studio<select id="education">${SCHOOL.map(v=>"<option>"+v+"</option>").join("")}</select></label>
  <label>Disponibilità settimanale<select id="availability">${STUDY.map(v=>"<option>"+v+"</option>").join("")}</select></label></details>
@@ -1856,6 +1858,8 @@ async function intakeClient(){
  if(!state.enabled||state.notice!==INTAKE_NOTICE)return;
  const id=crypto.randomUUID().replaceAll("-","");
  $("intake").hidden=false;
+ document.querySelector(".hero .btn").textContent="Candidati senza impegno →";
+ $("send").classList.remove("btn");
  $("readLink").onclick=()=>{$("privacy").open=true};
  $("channel").onchange=()=>{
   const phone=$("channel").value!=="email";$("numberBox").hidden=!phone;$("number").required=phone;
@@ -1863,10 +1867,12 @@ async function intakeClient(){
  };
  $("apply").onsubmit=async ev=>{
   ev.preventDefault();if($("submitRequest").disabled)return;
+  if($("channel").value!=="email"&&!/^\+[1-9]\d{7,14}$/.test($("number").value.replace(/[ ()-]/g,"").replace(/^00/,"+"))){$("outcome").textContent="Inserisci il numero con il prefisso internazionale, per esempio +39.";$("number").focus();return}
   $("submitRequest").disabled=true;$("outcome").textContent="Invio in corso…";
   try{
-   const data=await intakeRequest("send",{id,name:$("fullname").value,email:$("mail").value.trim(),goal:$("goal").selectedIndex,terms:Number($("terms").value),education:$("education").value,availability:$("availability").value,channel:$("channel").value,phone:$("number").value.replace(/[ ()-]/g,""),notice:INTAKE_NOTICE,read:$("readNotice").checked});
+   const data=await intakeRequest("send",{id,name:$("fullname").value,email:$("mail").value.trim(),goal:$("goal").selectedIndex,terms:Number($("terms").value),education:$("education").value,availability:$("availability").value,channel:$("channel").value,phone:$("number").value.replace(/[ ()-]/g,"").replace(/^00/,"+"),notice:INTAKE_NOTICE,read:$("readNotice").checked});
    if(!data.reference)throw Error("Invio non confermato.");
+   $("send").hidden=true;$("send").nextElementSibling.hidden=true;$("send").nextElementSibling.nextElementSibling.hidden=true;
    $("apply").reset();$("apply").hidden=true;$("alternative").hidden=true;
    $("outcome").textContent="Candidatura ricevuta · "+data.reference+". Conserva il riferimento. Mirco esaminerà la richiesta e ti ricontatterà tramite il canale scelto. Nessuna iscrizione o prenotazione effettuata.";
   }catch(err){$("outcome").textContent=err.message+" Se necessario, usa l’email diretta.";$("submitRequest").disabled=false}
@@ -1877,20 +1883,26 @@ function intakeDesk(){
  const address=v9Page.match(/href="mailto:([a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+)"/)?.[1];
  return html(`<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HQSE · Candidature</title><style>${INTAKE_STYLE}body{font:17px/1.5 system-ui;color:#092b36;background:#f3f6ef;margin:0}main{max-width:760px;padding:18px;margin:auto;overflow-wrap:anywhere}article,section{background:white;border-radius:18px;padding:18px;margin:12px 0}a{color:#07514b;font-weight:bold}h1{line-height:1.1}h2{font-size:22px}button{cursor:pointer}.intake .secondary{color:#123740;background:#e6eeed}.intake .danger{color:#8e1621;background:#fff0ee}nav{display:flex;flex-wrap:wrap;gap:14px}code{user-select:all}</style>
  <main class="intake"><nav><a href="/master">Master</a><a href="/admin">Business Center</a></nav><h1>Candidature HQSE</h1><p id="msg" role="status"></p>
- <section id="pairing" hidden><h2>Associa questo dispositivo</h2><p>Invia al responsabile della configurazione solo l’identificativo qui sotto. Non è una password. Dopo l’associazione torna in questo stesso browser.</p><code id="fingerprint"></code><button id="retry">Verifica accesso</button></section>
- <div id="board" hidden><section><p id="mode"></p><details><summary>Gestisci apertura e informativa</summary>${intakeNotice(address)}<label><input id="approve" type="checkbox"> Ho verificato informativa, conservazione, fornitori e recapito per i diritti. Autorizzo la raccolta delle candidature non vincolanti.</label><button id="toggle"></button></details>
- <button id="reload" class="secondary">Aggiorna elenco</button><label>Cerca per nome, email o riferimento<input type="search" id="search"></label><label>Stato<select id="filter"><option value="">Tutti</option>${INTAKE_STAGES.map((v,i)=>'<option value="'+i+'">'+v+'</option>').join("")}</select></label><p id="count"></p></section><div id="cards"></div>
+ <section id="pairing" hidden><h2>Associa questo dispositivo</h2><p>Invia al responsabile della configurazione solo l’identificativo qui sotto. Non è una password. Dopo l’associazione torna in questo stesso browser.</p><code id="fingerprint"></code><button id="copyId" class="secondary">Copia identificativo</button><p id="copyStatus" role="status"></p><button id="retry">Verifica accesso</button></section>
+ <div id="board" hidden><section><p id="mode"></p><p id="expiry" role="status"></p><details><summary>Gestisci apertura e informativa</summary>${intakeNotice(address)}<label><input id="approve" type="checkbox"> Ho verificato informativa, conservazione, fornitori e recapito per i diritti. Autorizzo la raccolta delle candidature non vincolanti.</label><button id="toggle"></button></details>
+ <button id="reload" class="secondary">Aggiorna elenco</button><label>Cerca per nome, email o riferimento<input type="search" id="search"></label><label>Stato<select id="filter"><option value="">Tutti</option>${INTAKE_STAGES.map((v,i)=>'<option value="'+i+'">'+v+'</option>').join("")}</select></label><label>Richiami<select id="agenda"><option value="">Tutte le schede</option><option value="today">Oggi e in ritardo</option><option value="late">Solo in ritardo</option><option value="next">Tutti i richiami programmati</option></select></label><p id="count" role="status"></p></section><div id="cards"></div>
  <button id="logout" class="danger">Revoca dispositivo e chiudi accesso</button></div></main><script src="/gestione.js" defer></script></html>`);
 }
 function deskClient(){
  const $=id=>document.getElementById(id),el=(tag,s)=>{const x=document.createElement(tag);x.textContent=s;return x};
- let state=null,epoch=0;
- const clear=()=>{state=null;$("board").hidden=true;$("cards").replaceChildren();$("search").value="";$("msg").textContent="";epoch++};
+ let state=null,epoch=0,timer;
+ const dueOf=x=>JSON.parse(x.history).at(-1)?.[2]||0;
+ const local=t=>{const d=new Date(t*1000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};
+ $("copyId").onclick=async()=>{try{await navigator.clipboard.writeText($("fingerprint").textContent);$("copyStatus").textContent="Identificativo copiato."}catch{$("copyStatus").textContent="Tieni premuto il codice per copiarlo."}};
+ const clear=()=>{clearTimeout(timer);state=null;$("count").textContent="";$("approve").checked=false;$("board").hidden=true;$("cards").replaceChildren();$("search").value="";$("msg").textContent="";epoch++};
  function render(){
   if(!state)return;
   const filter=$("filter").value,q=$("search").value.toLowerCase().trim();
-  const matches=state.rows.filter(x=>(!filter||String(x.stage)===filter)&&[x.name,x.email,x.reference].some(v=>v.toLowerCase().includes(q)));
-  $("count").textContent=matches.length+" su "+state.rows.length+" · Nuove "+state.rows.filter(x=>x.stage===0).length;
+  const now=Date.now()/1000,end=new Date();end.setHours(24,0,0,0);
+  const agenda=$("agenda").value,late=x=>dueOf(x)>0&&dueOf(x)<=now;
+  const matches=state.rows.filter(x=>!agenda||(agenda==="late"?late(x):dueOf(x)>0&&(agenda==="next"||dueOf(x)<end.getTime()/1000))).filter(x=>(!filter||String(x.stage)===filter)&&[x.name,x.email,x.reference].some(v=>v.toLowerCase().includes(q)));
+  if(agenda)matches.sort((a,b)=>dueOf(a)-dueOf(b));
+  $("count").textContent=matches.length+" su "+state.rows.length+" · Nuove "+state.rows.filter(x=>x.stage===0).length+" · In ritardo "+state.rows.filter(late).length;
   $("cards").replaceChildren();
   for(const x of matches){
    const item=el("article",""),key={ref:x.reference,revision:x.revision};
@@ -1900,9 +1912,19 @@ function deskClient(){
    item.append(links);
    const label=el("label","Stato della pratica"),select=el("select","");
    INTAKE_STAGES.forEach((v,i)=>select.append(new Option(v,String(i))));select.value=String(x.stage);label.append(select);item.append(label);
-   const save=el("button","Salva stato");save.onclick=()=>load("stage",{...key,stage:Number(select.value)});item.append(save);
+   const due=dueOf(x),field=el("label","Prossimo richiamo (ora locale)"),input=el("input","");
+   input.type="datetime-local";input.max=local(x.created+2592000-1);input.min=local(now+60);if(due)input.value=local(due);
+   if(due)item.append(el("strong",(late(x)?"In ritardo · ":"Richiamo · ")+new Date(due*1000).toLocaleString("it-IT")));
+   field.append(input);item.append(field,el("small","Promemoria interno. Nessun invio automatico. Scheda disponibile fino al "+new Date((x.created+2592000)*1000).toLocaleString("it-IT")));
+   const sync=()=>{input.disabled=select.value==="5"};select.onchange=sync;sync();
+   const save=el("button","Salva stato e richiamo");save.onclick=()=>{
+    if(!input.disabled&&!input.reportValidity())return;
+    const when=input.disabled||!input.value?0:new Date(input.value).getTime()/1000;
+    if(when&&(when<=Date.now()/1000||local(when)!==input.value))return alert("Scegli un orario futuro valido oppure svuota il campo.");
+    load("stage",{...key,stage:Number(select.value),due:when});
+   };item.append(save);
    const details=el("details","");details.append(el("summary","Storico e cancellazione"));
-   for(const [t,i] of JSON.parse(x.history))details.append(el("p",new Date(t*1000).toLocaleString("it-IT")+" · "+INTAKE_STAGES[i]));
+   for(const [t,i,d] of JSON.parse(x.history))details.append(el("p",new Date(t*1000).toLocaleString("it-IT")+" · "+INTAKE_STAGES[i]+(d?" · Richiamo "+new Date(d*1000).toLocaleString("it-IT"):"")));
    const del=el("button","Elimina richiesta");del.className="danger";del.onclick=()=>{if(confirm("Eliminare definitivamente questa richiesta?"))load("delete",{...key,confirm:true})};details.append(del);item.append(details);$("cards").append(item);
   }
  }
@@ -1912,6 +1934,10 @@ function deskClient(){
    if(op)await intakeRequest(op,body);
    const v=await intakeRequest("list");if(turn!==epoch)return;
    state=v;$("pairing").hidden=true;$("board").hidden=false;$("msg").textContent="";
+   clearTimeout(timer);
+   const expiresIn=v.expires*1000-Date.now();
+   $("expiry").textContent=expiresIn<86400000?"Accesso in scadenza. Senza altri dispositivi attivi la raccolta si sospenderà. Resterà disponibile il contatto via email.":"";
+   timer=setTimeout(()=>{clear();load()},Math.max(1000,expiresIn+1000));
    $("mode").textContent=(v.enabled?"Raccolta attiva":"Raccolta sospesa")+" · Accesso fino al "+new Date(v.expires*1000).toLocaleString("it-IT");
    $("toggle").textContent=v.enabled?"Sospendi raccolta":"Apri candidature";$("approve").checked=false;render();
   }catch(err){
@@ -1922,7 +1948,8 @@ function deskClient(){
  }
  $("toggle").onclick=()=>{if(!state.enabled&&!$("approve").checked)return alert("Verifica prima l’informativa.");load("switch",{enabled:!state.enabled,notice:INTAKE_NOTICE})};
  $("logout").onclick=()=>{if(confirm("Revocare questo dispositivo? Per rientrare dovrai associarlo di nuovo."))load("logout",{})};
- $("retry").onclick=$("reload").onclick=()=>load();$("filter").onchange=$("search").oninput=render;
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&state&&Date.now()>=state.expires*1000){clear();load()}});
+ $("retry").onclick=$("reload").onclick=()=>load();$("agenda").onchange=$("filter").onchange=$("search").oninput=render;
  window.addEventListener("pagehide",clear);window.addEventListener("pageshow",e=>{if(e.persisted)load()});load();
 }
 const QUICK_SUBJECT="HQSE 300 - Richiesta di orientamento";

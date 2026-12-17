@@ -55,3 +55,29 @@ test('retention, throttle and owner revocation',async t=>{
  assert.equal((await request(owner,'list')).status,401);assert.equal((await request(visitor,'status')).value.enabled,false);
  for(const path of ['/interesse.js','/gestione.js'])new Script(await (await visitor.request(path)).text());
 });
+test('private callbacks respect expiry, concurrency and archive, without scheduled delivery',async t=>{
+ const {owner,visitor,db,body,toggle}=await fixture(t);await toggle(true);
+ const ref=(await request(visitor,'send',body)).value.reference,now=Math.floor(Date.now()/1000);
+ const save=(due,revision=1,stage=1,c=owner)=>request(c,'stage',{ref,revision,stage,due});
+ for(const v of [null,-1,now-1,now+2592100,'1',2.2])assert.equal((await save(v)).status,400);
+ assert.equal((await save(now+1200,1,1,visitor)).status,401);
+ db.sqlite.exec('UPDATE hqse_intake SET created=unixepoch()-86400');
+ assert.equal((await save(now+2550000)).status,409);
+ const dupe=await Promise.all([save(now+3600),save(now+3600)]);
+ assert.deepEqual(dupe.map(x=>x.status).sort(),[200,409]);
+ const history=async()=>JSON.parse((await request(owner,'list')).value.rows[0].history);
+ assert.equal((await history())[0][2],now+3600);
+ assert.equal((await save(now+3600,2,5)).status,400);
+ assert.equal((await save(0,2,5)).status,200);
+ assert.equal((await history()).at(-1)[2],0);
+ assert.equal(db.sqlite.prepare('select count(*) n from email_outbox').get().n,0);
+});
+test('expired owner cannot list, save or keep intake open',async t=>{
+ const {owner,visitor,db,body,toggle}=await fixture(t);await toggle(true);
+ const ref=(await request(visitor,'send',body)).value.reference;
+ db.sqlite.exec('UPDATE hqse_intake_devices SET expires=unixepoch()-1');
+ assert.equal((await request(owner,'list')).status,401);
+ assert.equal((await request(owner,'stage',{ref,revision:1,stage:2,due:0})).status,401);
+ assert.equal((await request(visitor,'status')).value.enabled,false);
+ assert.equal((await request(visitor,'send',body)).status,409);
+});

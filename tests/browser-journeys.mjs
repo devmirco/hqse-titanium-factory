@@ -83,9 +83,17 @@ try{
     await page.waitForFunction(ref=>document.querySelector('#outcome').textContent.includes(ref),sent.reference);
     await desk.locator('#reload').click();await desk.locator('#cards article').waitFor({state:'visible'});
     assert.match(await desk.locator('#cards').textContent(),/Profilo Sintetico/);
+    assert.equal(await page.locator('#send').isVisible(),false);
+    assert.equal(await desk.locator('#expiry').isVisible(),true);
     await desk.locator('#cards select').selectOption('2');
+    const due=await desk.evaluate(()=>{const d=new Date(Date.now()+3600000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)});
+    await desk.locator('#cards input[type=datetime-local]').fill(due);
     await clickApi(desk,'#cards article > button','/api/interesse/stage');
     await desk.waitForFunction(()=>document.querySelector('#cards details p'));
+    await desk.locator('#agenda').selectOption('late');
+    assert.equal(await desk.locator('#cards article').count(),0);
+    await desk.locator('#agenda').selectOption('next');
+    assert.equal(await desk.locator('#cards input').inputValue(),due);
     await desk.locator('#cards summary').click();await clickApi(desk,'#cards button.danger','/api/interesse/delete');
     await clickApi(desk,'#logout','/api/interesse/logout');await bureau.context.close();activePage=page;
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM hqse_intake').get().n,0);
