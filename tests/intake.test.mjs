@@ -94,12 +94,12 @@ test('persistent device stays active past a week, renews browser cookie, respect
  assert.equal((await request(owner,'list')).status,401);
  assert.equal((await request(visitor,'status')).value.enabled,false);
 });
-test('case before program, value before price, disclosure before contact',async t=>{
+test('case before program, value before price, financial panel hidden after the nonbinding request',async t=>{
  const {visitor}=await fixture(t);
  const html=await(await visitor.request('/master')).text();
- const order=['id="goal"','id="scene"','id="programma"','<b>12 ore di mentoring','id="offerta"','4.997 €','id="terms"','id="apply"'].map(x=>html.indexOf(x));
+ const order=['id="goal"','id="scene"','id="programma"','<b>12 ore di mentoring','id="apply"','id="offerta" hidden','4.997 €','id="terms"'].map(x=>html.indexOf(x));
  assert.ok(order.every((v,i)=>v>=0&&(!i||v>order[i-1])));
- assert.doesNotMatch(html.slice(0,order[4]),/€|4\.997/);
+ assert.doesNotMatch(html.slice(0,order[5]),/€|4\.997/);
  assert.match(html,/--rain:linear-gradient/);
 });
 test('daily aggregate counters: allowlist, no identity, no disabled count, private readback',async t=>{
@@ -118,8 +118,24 @@ test('daily aggregate counters: allowlist, no identity, no disabled count, priva
 test('all ten objections precede pricing and all seven tools are presented',async t=>{
  const {visitor}=await fixture(t);
  const html=await(await visitor.request('/master')).text();
- const faq=html.slice(html.indexOf('id="dubbi"'),html.indexOf('id="offerta"'));
+ const faq=html.slice(html.indexOf('id="dubbi"'),html.indexOf('id="candidatura"'));
  assert.equal((faq.match(/<summary>/g)||[]).length,10);
  assert.doesNotMatch(faq,/€|4\.997/);
  for(const x of ['HQSE Toolbox','Radar Clienti','Ricavi Ricorrenti','La tua prima aula','Identità Professionale','Mappa delle Opportunità','Rotta 36'])assert.ok(html.includes(x));
+});
+test('a nonbinding request has no payment preference, including after retry and role updates',async t=>{
+ const {owner,visitor,db,body,toggle}=await fixture(t);await toggle(true);
+ const send=()=>request(visitor,'send',{...body,terms:null});
+ const ref=(await send()).value.reference;assert.match(ref,/^HQ-/);
+ assert.equal((await send()).value.reference,ref);
+ const list=async()=>(await request(owner,'list')).value.rows;
+ assert.equal((await list()).length,1);assert.equal((await list())[0].terms,null);
+ const save=(c,stage,result,revision)=>request(c,'stage',{ref,stage,result,revision,due:0});
+ assert.equal((await save(visitor,5,4,1)).status,401);
+ assert.equal((await save(owner,2,4,1)).status,400);
+ assert.equal((await save(owner,2,1,1)).status,200);
+ assert.equal((await save(owner,5,4,1)).status,409);
+ assert.equal((await save(owner,5,4,2)).status,200);
+ const row=(await list())[0];assert.equal(row.terms,null);assert.deepEqual(JSON.parse(row.history).map(x=>x[3]),[1,4]);
+ for(const table of ['enrollments','email_outbox','payment_requests'])assert.equal(db.sqlite.prepare('select count(*) n from '+table).get().n,0);
 });

@@ -1596,7 +1596,7 @@ async function hyperdriveFetch(r,e,ctx){
  if(r.method==="GET"&&p==="/masterclass-registration.js")return new Response("("+mcRegistrationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
  const bounded=await boundedMutation(r,e);if(bounded.response)return bounded.response;
  const res=await readerReleaseFetch(bounded.request,e,ctx);if(!res.ok||r.method!=="GET")return res;
- if(p==="/health")return json({...await res.json(),version:"0.36.0-proof",releaseId:"hqse-036-proof-20261217-a",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
+ if(p==="/health")return json({...await res.json(),version:"0.37.0-close",releaseId:"hqse-037-close-20261217-a",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
  if(p==="/masterclass")return html((await res.text()).replace("</main>",MC_REG_SECTION+'</main><script src="/masterclass-registration.js" defer></script>'));
  return res;
  }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
@@ -1790,13 +1790,13 @@ async function intakeAPI(r,db){
   if(!exact("id","name","email","phone","goal","terms","channel","education","availability","notice","read")||b.notice!==INTAKE_NOTICE||b.read!==true||
    typeof b.id!=="string"||!/^([a-f0-9]{32})$/.test(b.id)||typeof b.name!=="string"||!/^([\p{L}\p{M} .’'-]{2,70})$/u.test(b.name.trim())||!/[\p{L}]/u.test(b.name)||
    typeof b.email!=="string"||b.email.length>180||!/^[-a-z0-9_+.]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(b.email)||b.email.includes("..")||
-   !Number.isInteger(b.goal)||!QUICK_GOALS[b.goal]||!turboPlan(b.terms)||!STUDY.includes(b.availability)||!SCHOOL.includes(b.education)||
+   !Number.isInteger(b.goal)||!QUICK_GOALS[b.goal]||(b.terms!==null&&!turboPlan(b.terms))||!STUDY.includes(b.availability)||!SCHOOL.includes(b.education)||
    !["email","telefono","WhatsApp"].includes(b.channel)||typeof b.phone!=="string"||(b.channel==="email"?b.phone!=="":!/^\+[1-9]\d{7,14}$/.test(b.phone)))return bad();
   const scope=await digest("hqse-intake:"+Math.floor(Date.now()/60000)+":"+(r.headers.get("CF-Connecting-IP")||"local"));
   if(!await requestBudget(db,"leads:"+scope,8)||!await requestBudget(db,"leads:total",90))return busy();
   const email=b.email.toLowerCase(),name=b.name.trim();
   const ref="HQ-"+(await digest(JSON.stringify([b.id,email,name,b.goal,b.terms,b.phone,b.channel,b.education,b.availability]))).slice(0,20).toUpperCase();
-  const result=await db.prepare("INSERT INTO hqse_intake(reference,email,name,goal,terms,availability,education,channel,phone,notice) SELECT ?,?,?,?,?,?,?,?,?,? WHERE "+INTAKE_OPEN+" ON CONFLICT(reference) DO UPDATE SET reference=excluded.reference RETURNING reference").bind(ref,email,name,b.goal,b.terms,b.availability,b.education,b.channel,b.phone,b.notice,INTAKE_NOTICE).first();
+  const result=await db.prepare("INSERT INTO hqse_intake(reference,email,name,goal,terms,plan_supplied,availability,education,channel,phone,notice) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE "+INTAKE_OPEN+" ON CONFLICT(reference) DO UPDATE SET reference=excluded.reference RETURNING reference").bind(ref,email,name,b.goal,b.terms??1,Number(b.terms!==null),b.availability,b.education,b.channel,b.phone,b.notice,INTAKE_NOTICE).first();
   return result?json({reference:result.reference,enrolled:false,emailVerified:false},201):pause();
  }
  const token=(r.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>/^__Host-hqse_intake=[0-9a-f]{64}$/.test(x))?.split("=")[1];
@@ -1810,7 +1810,7 @@ async function intakeAPI(r,db){
  const auth=await db.prepare("SELECT enabled,notice,expires FROM hqse_intake_devices WHERE "+OWNER_WHERE).bind(id).first();
  if(!auth)return deny();
  if(op==="list"){
-  const list=await db.prepare("SELECT reference,name,email,goal,terms,education,availability,channel,phone,created,stage,revision,history FROM hqse_intake WHERE created>unixepoch()-2592000 AND EXISTS(SELECT 1 FROM hqse_intake_devices WHERE "+OWNER_WHERE+") ORDER BY created DESC,reference").bind(id).all();
+  const list=await db.prepare("SELECT reference,name,email,goal,CASE WHEN plan_supplied=1 THEN terms END AS terms,education,availability,channel,phone,created,stage,revision,history FROM hqse_intake WHERE created>unixepoch()-2592000 AND EXISTS(SELECT 1 FROM hqse_intake_devices WHERE "+OWNER_WHERE+") ORDER BY created DESC,reference").bind(id).all();
   let counts=null;
   try{const sums=await db.prepare("SELECT kind,sum(n) n FROM hqse_intake_counts WHERE day>=date('now','-28 days') AND day<date('now') GROUP BY kind").all();
    const period=await db.prepare("SELECT count(*) n FROM hqse_intake WHERE created>=unixepoch('now','start of day','-28 days') AND created<unixepoch('now','start of day')").first();
@@ -1830,10 +1830,11 @@ async function intakeAPI(r,db){
  if(typeof b.ref!=="string"||!/^HQ-[A-F0-9]{20}$/.test(b.ref)||!Number.isSafeInteger(b.revision))return bad();
  const where=" WHERE reference=? AND revision=? AND created>unixepoch()-2592000 AND EXISTS(SELECT 1 FROM hqse_intake_devices WHERE "+OWNER_WHERE+") RETURNING reference";
  const args=[b.ref,b.revision,id];let result;
- if(op==="stage"&&(exact("ref","revision","stage")||exact("ref","revision","stage","due"))&&Number.isInteger(b.stage)&&INTAKE_STAGES[b.stage]){
+ if(op==="stage"&&(exact("ref","revision","stage")||exact("ref","revision","stage","due")||exact("ref","revision","stage","due","result"))&&Number.isInteger(b.stage)&&INTAKE_STAGES[b.stage]){
   const due=b.due??0;
+  if(Object.hasOwn(b,"result")&&(!Number.isInteger(b.result)||b.result<0||b.result>4||(b.result>=3&&(b.stage!==5||due))))return bad();
   if((Object.hasOwn(b,"due")&&!Number.isSafeInteger(b.due))||due<0||(due&&(due<=Math.floor(Date.now()/1000)||due>Math.floor(Date.now()/1000)+2592000||b.stage===5)))return json({error:"Scegli un orario futuro entro la scadenza della scheda."},400);
-  result=await db.prepare("UPDATE hqse_intake SET stage=?,updated=unixepoch(),revision=revision+1,history=json_insert(history,'$[#]',json_array(unixepoch(),?,?))"+where.replace(" WHERE reference"," WHERE (?=0 OR (? > unixepoch() AND ? < created+2592000)) AND reference")).bind(b.stage,b.stage,due,due,due,due,...args).first();
+  result=await db.prepare("UPDATE hqse_intake SET stage=?,updated=unixepoch(),revision=revision+1,history=json_insert(history,'$[#]',json_array(unixepoch(),?,?,coalesce(?,json_extract(history,'$[#-1][3]'),0)))"+where.replace(" WHERE reference"," WHERE (?=0 OR (? > unixepoch() AND ? < created+2592000)) AND reference")).bind(b.stage,b.stage,due,b.result??null,due,due,due,...args).first();
  }else if(op==="delete"&&exact("ref","revision","confirm")&&b.confirm===true){
   result=await db.prepare("DELETE FROM hqse_intake"+where).bind(...args).first();
  }else return bad();
@@ -1841,7 +1842,7 @@ async function intakeAPI(r,db){
 }
 function intakeNotice(address){
  return `<details id="privacy"><summary>Come trattiamo la tua richiesta</summary><p>LABO TECNIC STUDIO — RO/03, di Mirco Pregnolato, P. IVA 01504180298, è il titolare. Per informazioni e diritti scrivi a <a href="mailto:${address}">${address}</a>.</p>
- <p>Su tua richiesta valutiamo i requisiti e ti ricontattiamo per il percorso scelto (misure precontrattuali, art. 6.1.b GDPR). Servono nome, email e obiettivo. Le rate sono indicative. Il numero serve solo per il contatto telefonico o WhatsApp che scegli. Titolo e disponibilità possono restare da valutare. Senza i dati richiesti non possiamo registrare la candidatura. Puoi usare l’email diretta.</p>
+ <p>Su tua richiesta valutiamo i requisiti e ti ricontattiamo per il percorso scelto (misure precontrattuali, art. 6.1.b GDPR). Servono nome, email e obiettivo. Il numero serve solo per il contatto telefonico o WhatsApp che scegli. Titolo e disponibilità possono restare da valutare. Senza i dati richiesti non possiamo registrare la candidatura. Puoi usare l’email diretta.</p>
  <p>Il titolare e gli incaricati autorizzati trattano i dati con Cloudflare per hosting, sicurezza e database. Per rispondere usiamo il servizio di posta Google, telefonia o, se richiesto, WhatsApp. Per i trasferimenti fuori SEE si applicano, secondo il fornitore e la destinazione, decisioni di adeguatezza o clausole contrattuali standard. Puoi richiedere copia delle garanzie.</p>
  <p>La pratica resta consultabile per 30 giorni. La cancellazione dal database operativo avviene nel ciclo giornaliero successivo. I backup tecnici seguono i tempi di ripristino del fornitore. Eventuali messaggi sono trattati separatamente per il tempo necessario al riscontro e agli obblighi applicabili. Per limitare gli abusi usiamo un’impronta temporanea dell’indirizzo IP. Nessuna iscrizione automatica, decisione automatizzata o campagna promozionale.</p>
  <p>Puoi chiedere accesso, rettifica, cancellazione, limitazione, portabilità e opposizione ove applicabili, ritirare la richiesta e presentare reclamo al Garante per la protezione dei dati personali. Non inviare documenti o dati sensibili. Versione ${INTAKE_NOTICE}.</p></details>`;
@@ -1858,6 +1859,11 @@ main .hero .tag,main .hero .facts{color:#fff3af}
 main .hero .facts{border-image:var(--rain) 1}
 main .hero svg{pointer-events:none}
 main .hero h1{line-height:1.09}
+main #candidatura{margin:18px auto;max-width:740px;background:white;border:2px solid #7560e7}
+#candidatura #send,#offerta #followLink{display:block;color:white;background:#442187;padding:16px;border-radius:12px;text-align:center}
+#candidatura #send:not(.btn){color:#371985;background:#f0edff}
+#outcome{scroll-margin:20px}#followDraft{white-space:pre-line}
+main #offerta #followLink{color:white}
 main #dubbi{margin:18px auto;padding:clamp(18px,4vw,36px);background:#fff;border-radius:20px;border-top:5px solid #7346dd}
 #dubbi summary{color:#32196c;min-height:48px}#dubbi details[open]{background:#f4f2ff;padding:0 16px 8px;border-radius:12px}
 #gift,#artifact,#ask{white-space:pre-line;background:#e6fff6;padding:14px;border-radius:12px}
@@ -1890,8 +1896,11 @@ function intakeForm(){
  <button id="submitRequest">Invia la candidatura</button></form><p id="outcome" role="status" tabindex="-1"></p><div id="gift" hidden><h3>La tua scheda per il colloquio</h3><p id="brief"></p><a id="download" download="HQSE-orientamento.txt">Salva la scheda sul dispositivo</a></div><p id="alternative">Oppure scrivi direttamente</p></div>`;
 }
 async function intakeRequest(op,body){
- const res=await fetch("/api/interesse/"+op,{cache:"no-store",credentials:"same-origin",redirect:"error",...(body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+ try{
+ const res=await fetch("/api/interesse/"+op,{signal:controller.signal,cache:"no-store",credentials:"same-origin",redirect:"error",...(body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
  const data=await res.json();if(!res.ok)throw Error(data.error||"Servizio non disponibile.");return data;
+ }catch(e){if(controller.signal.aborted||e instanceof TypeError)throw Error(op==="send"?"Conferma non ricevuta. Riprova senza cambiare i dati per recuperare la stessa richiesta.":"Connessione interrotta. Riprova.");throw e}finally{clearTimeout(timeout)}
 }
 async function intakeClient(){
  const $=id=>document.getElementById(id);
@@ -1919,17 +1928,23 @@ async function intakeClient(){
  $("apply").onsubmit=async ev=>{
   ev.preventDefault();if($("submitRequest").disabled)return;
   if($("channel").value!=="email"&&!/^\+[1-9]\d{7,14}$/.test($("number").value.replace(/[ ()-]/g,"").replace(/^00/,"+"))){$("outcome").textContent="Inserisci il numero con il prefisso internazionale, per esempio +39.";$("number").focus();return}
+  const controls=document.querySelectorAll("#goal,#experience,#barrier,#decision,#apply input,#apply select");
+  controls.forEach(c=>c.disabled=true);
   $("submitRequest").disabled=true;$("outcome").textContent="Invio in corso…";
   try{
-   const data=await intakeRequest("send",{id,name:$("fullname").value,email:$("mail").value.trim(),goal:$("goal").selectedIndex,terms:Number($("terms").value),education:$("education").value,availability:$("availability").value,channel:$("channel").value,phone:$("number").value.replace(/[ ()-]/g,"").replace(/^00/,"+"),notice:INTAKE_NOTICE,read:$("readNotice").checked});
+   const data=await intakeRequest("send",{id,name:$("fullname").value,email:$("mail").value.trim(),goal:$("goal").selectedIndex,terms:null,education:$("education").value,availability:$("availability").value,channel:$("channel").value,phone:$("number").value.replace(/[ ()-]/g,"").replace(/^00/,"+"),notice:INTAKE_NOTICE,read:$("readNotice").checked});
    if(!data.reference)throw Error("Invio non confermato.");
    try{const brief=[data.reference,$("map").textContent,$("plan").textContent,$("artifact").textContent,$("ask").textContent,"Prepara titolo, eventuali attestati e due fasce orarie per il confronto. Non inviare dati sensibili."].join("\n");
    $("brief").textContent=brief;$("download").href=URL.createObjectURL(new Blob([brief],{type:"text/plain;charset=utf-8"}));$("gift").hidden=false}catch{}
    $("send").hidden=true;$("send").nextElementSibling.hidden=true;$("send").nextElementSibling.nextElementSibling.hidden=true;
    $("apply").reset();$("apply").hidden=true;$("alternative").hidden=true;
    $("outcome").textContent="Candidatura ricevuta · "+data.reference+". Conserva il riferimento. Mirco esaminerà la richiesta e ti ricontatterà tramite il canale scelto. Nessuna iscrizione o prenotazione effettuata.";
-  }catch(err){$("outcome").textContent=err.message+" Se necessario, usa l’email diretta.";$("submitRequest").disabled=false}
-  $("outcome").focus();
+   $("offerta").hidden=false;
+   $("finalTitle").textContent="La tua richiesta è registrata";
+   $("receipt").textContent=data.reference;
+   $("terms").dispatchEvent(new Event("change"));
+  }catch(err){controls.forEach(c=>c.disabled=false);$("outcome").textContent=err.message+" Se necessario, usa l’email diretta.";$("submitRequest").disabled=false}
+  $("outcome").focus();$("outcome").scrollIntoView({block:"start"});
  };
 }
 function intakeDesk(){
@@ -1938,7 +1953,7 @@ function intakeDesk(){
  <main class="intake"><nav><a href="/master">Master</a><a href="/admin">Business Center</a></nav><h1>Candidature HQSE</h1><p id="msg" role="status"></p>
  <section id="pairing" hidden><h2>Associa questo dispositivo</h2><p>Invia al responsabile della configurazione solo l’identificativo qui sotto. Non è una password. Dopo l’associazione torna in questo stesso browser.</p><code id="fingerprint"></code><button id="copyId" class="secondary">Copia identificativo</button><p id="copyStatus" role="status"></p><button id="retry">Verifica accesso</button></section>
  <div id="board" hidden><section><p id="mode"></p><p id="expiry" role="status"></p><details><summary>Gestisci apertura e informativa</summary>${intakeNotice(address)}<label><input id="approve" type="checkbox"> Ho verificato informativa, conservazione, fornitori e recapito per i diritti. Autorizzo la raccolta delle candidature non vincolanti.</label><button id="toggle"></button></details>
- <details><summary>Dal primo accesso alla candidatura</summary><div id="metrics"></div><small>Conteggi aggregati per pagina caricata, non persone uniche. Ricaricamenti, test e blocchi di rete possono alterare i dati. Giorni UTC. Le candidature eliminate non sono conteggiate. Le vendite non sono misurate.</small></details>
+ <details><summary>Dal primo accesso alla candidatura</summary><div id="metrics"></div><small>Conteggi aggregati per pagina caricata, non persone uniche. Ricaricamenti, test e blocchi di rete possono alterare i dati. Giorni UTC. Le candidature eliminate non sono conteggiate. Gli esiti sono dichiarati dal gestore. Non certificano incassi e non includono schede eliminate o scadute.</small></details>
  <button id="reload" class="secondary">Aggiorna elenco</button><label>Cerca per nome, email o riferimento<input type="search" id="search"></label><label>Stato<select id="filter"><option value="">Tutti</option>${INTAKE_STAGES.map((v,i)=>'<option value="'+i+'">'+v+'</option>').join("")}</select></label><label>Richiami<select id="agenda"><option value="">Tutte le schede</option><option value="today">Oggi e in ritardo</option><option value="late">Solo in ritardo</option><option value="next">Tutti i richiami programmati</option></select></label><p id="count" role="status"></p></section><div id="cards"></div>
  <button id="logout" class="danger">Revoca dispositivo e chiudi accesso</button></div></main><script src="/gestione.js" defer></script></html>`);
 }
@@ -1946,6 +1961,8 @@ function deskClient(){
  const $=id=>document.getElementById(id),el=(tag,s)=>{const x=document.createElement(tag);x.textContent=s;return x};
  let state=null,epoch=0,timer;
  const dueOf=x=>JSON.parse(x.history).at(-1)?.[2]||0;
+ const outcomes=["Da verificare","Colloquio svolto","Proposta presentata","Non interessato","Vendita dichiarata manualmente"];
+ const outcomeOf=x=>JSON.parse(x.history).at(-1)?.[3]||0;
  const local=t=>{const d=new Date(t*1000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};
  $("copyId").onclick=async()=>{try{await navigator.clipboard.writeText($("fingerprint").textContent);$("copyStatus").textContent="Identificativo copiato."}catch{$("copyStatus").textContent="Tieni premuto il codice per copiarlo."}};
  const clear=()=>{clearTimeout(timer);state=null;$("count").textContent="";$("approve").checked=false;$("board").hidden=true;$("cards").replaceChildren();$("search").value="";$("msg").textContent="";epoch++};
@@ -1954,31 +1971,39 @@ function deskClient(){
   const filter=$("filter").value,q=$("search").value.toLowerCase().trim();
   const now=Date.now()/1000,end=new Date();end.setHours(24,0,0,0);
   const agenda=$("agenda").value,late=x=>dueOf(x)>0&&dueOf(x)<=now;
+  const repeats=new Map();for(const r of state.rows)repeats.set(r.email,(repeats.get(r.email)||0)+1);
   const matches=state.rows.filter(x=>!agenda||(agenda==="late"?late(x):dueOf(x)>0&&(agenda==="next"||dueOf(x)<end.getTime()/1000))).filter(x=>(!filter||String(x.stage)===filter)&&[x.name,x.email,x.reference].some(v=>v.toLowerCase().includes(q)));
   if(agenda)matches.sort((a,b)=>dueOf(a)-dueOf(b));
   $("count").textContent=matches.length+" su "+state.rows.length+" · Nuove "+state.rows.filter(x=>x.stage===0).length+" · In ritardo "+state.rows.filter(late).length;
   $("cards").replaceChildren();
   for(const x of matches){
    const item=el("article",""),key={ref:x.reference,revision:x.revision};
-   item.append(el("h2",x.name),el("small",new Date(x.created*1000).toLocaleString("it-IT")+" · "+x.reference),el("p",x.goal+" · "+x.terms+(x.terms===1?" rata":" rate")),el("p","Titolo: "+x.education+" · Ore: "+x.availability),el("p","Recapito non verificato · Preferenza: "+x.channel));
-   const links=el("nav",""),mail=el("a",x.email);mail.href="mailto:"+x.email+"?subject="+encodeURIComponent("Master HQSE · "+x.reference)+"&body="+encodeURIComponent("Buongiorno "+x.name+", grazie per la richiesta. Possiamo verificare insieme i requisiti per il percorso che ti interessa?");links.append(mail);
-   if(x.phone){const link=el("a",x.channel+" "+x.phone);link.href=x.channel==="WhatsApp"?"https://wa.me/"+x.phone.slice(1):"tel:"+x.phone;link.rel="noreferrer";links.append(link)}
+   item.append(el("h2",x.name),el("small",new Date(x.created*1000).toLocaleString("it-IT")+" · "+x.reference),el("p",x.goal+" · "+(x.terms===null?"Nessun piano scelto":x.terms+(x.terms===1?" rata":" rate"))),el("p","Titolo: "+x.education+" · Ore: "+x.availability),el("p","Recapito non verificato · Preferenza: "+x.channel));
+   if(repeats.get(x.email)>1)item.append(el("strong","Stesso indirizzo in "+repeats.get(x.email)+" richieste. Controlla lo storico prima di ricontattare."));
+   const reply="Buongiorno "+x.name+", sono Mirco. Ho ricevuto la tua richiesta sul Master HQSE (“"+x.goal+"”). Qual è la prima attività che vorresti affrontare? Indicami due orari comodi per confrontarci sui requisiti.";
+   const links=el("nav",""),mail=el("a",x.email);mail.href="mailto:"+x.email+"?subject="+encodeURIComponent("Master HQSE · "+x.reference)+"&body="+encodeURIComponent(reply);links.append(mail);
+   if(x.phone){const link=el("a",x.channel+" "+x.phone);link.href=x.channel==="WhatsApp"?"https://wa.me/"+x.phone.slice(1)+"?text="+encodeURIComponent(reply):"tel:"+x.phone;link.rel="noreferrer";links.append(link)}
    item.append(links);
    const label=el("label","Stato della pratica"),select=el("select","");
    INTAKE_STAGES.forEach((v,i)=>select.append(new Option(v,String(i))));select.value=String(x.stage);label.append(select);item.append(label);
+   const resultLabel=el("label","Esito verificato da te"),result=el("select","");
+   outcomes.forEach((v,i)=>result.append(new Option(v,String(i))));result.value=String(outcomeOf(x));resultLabel.append(result);item.append(resultLabel);
    const due=dueOf(x),field=el("label","Prossimo richiamo (ora locale)"),input=el("input","");
    input.type="datetime-local";input.max=local(x.created+2592000-1);input.min=local(now+60);if(due)input.value=local(due);
    if(due)item.append(el("strong",(late(x)?"In ritardo · ":"Richiamo · ")+new Date(due*1000).toLocaleString("it-IT")));
    field.append(input);item.append(field,el("small","Promemoria interno. Nessun invio automatico. Scheda disponibile fino al "+new Date((x.created+2592000)*1000).toLocaleString("it-IT")));
    const sync=()=>{input.disabled=select.value==="5"};select.onchange=sync;sync();
+   result.onchange=()=>{if(Number(result.value)>=3)select.value="5";sync()};
    const save=el("button","Salva stato e richiamo");save.onclick=()=>{
     if(!input.disabled&&!input.reportValidity())return;
     const when=input.disabled||!input.value?0:new Date(input.value).getTime()/1000;
     if(when&&(when<=Date.now()/1000||local(when)!==input.value))return alert("Scegli un orario futuro valido oppure svuota il campo.");
-    load("stage",{...key,stage:Number(select.value),due:when});
+    if(Number(result.value)>=3&&select.value!=="5")return alert("Archivia la scheda per chiudere la trattativa.");
+    if(result.value==="4"&&outcomeOf(x)!==4&&!confirm("Confermi una vendita già conclusa e documentata per questa richiesta? La registrazione è manuale e non attiva contratti o incassi."))return;
+    load("stage",{...key,stage:Number(select.value),due:when,result:Number(result.value)});
    };item.append(save);
    const details=el("details","");details.append(el("summary","Storico e cancellazione"));
-   for(const [t,i,d] of JSON.parse(x.history))details.append(el("p",new Date(t*1000).toLocaleString("it-IT")+" · "+INTAKE_STAGES[i]+(d?" · Richiamo "+new Date(d*1000).toLocaleString("it-IT"):"")));
+   for(const [t,i,d,o] of JSON.parse(x.history))details.append(el("p",new Date(t*1000).toLocaleString("it-IT")+" · "+INTAKE_STAGES[i]+(o?" · "+outcomes[o]:"")+(d?" · Richiamo "+new Date(d*1000).toLocaleString("it-IT"):"")));
    const del=el("button","Elimina richiesta");del.className="danger";del.onclick=()=>{if(confirm("Eliminare definitivamente questa richiesta?"))load("delete",{...key,confirm:true})};details.append(del);item.append(details);$("cards").append(item);
   }
  }
@@ -1990,6 +2015,8 @@ function deskClient(){
    state=v;$("pairing").hidden=true;$("board").hidden=false;$("msg").textContent="";
    clearTimeout(timer);
    const box=$("metrics");box.replaceChildren();
+   box.append(el("h3","Esiti attuali delle schede disponibili"));
+   outcomes.forEach((label,i)=>box.append(el("p",label+" · "+v.rows.filter(r=>outcomeOf(r)===i).length)));
    if(v.counts){
     const show=(label,d)=>box.append(el("h3",label),el("p","Aperture "+(d.view||0)+" · Casi esplorati "+(d.case||0)+" · Prezzo visto "+(d.offer||0)+" · Moduli iniziati "+(d.start||0)));
     show("Oggi",v.counts.today);
@@ -2049,14 +2076,19 @@ function quickClient(){
   const picked=$("decision").value;
   $("response").textContent=!picked?"":Number(picked)===[1,0,1,0,1][i]?"Buona scelta. Hai individuato un elemento verificabile.":"Prova a cambiare prospettiva. Quale informazione ti manca per decidere?";
   const level=["Annota cosa vuoi imparare e porta il tuo titolo di studio.","Porta un esercizio già svolto e individua un passaggio da migliorare.","Scegli un incarico già affrontato e un punto su cui chiedere un secondo parere."][$("experience").selectedIndex];
-  const doubt=["Quali documenti dimostrano i miei requisiti?","Quali attività richiedono presenza e quali orari sono previsti?","Che cosa posso riutilizzare nel mio lavoro già dal primo esercizio?","Posso ricevere il piano completo con importi e scadenze prima di decidere?"][$("barrier").selectedIndex];
+  const doubt=["Quali documenti dimostrano i miei requisiti?","Quali attività richiedono presenza e quali orari sono previsti?","Che cosa posso riutilizzare nel mio lavoro già dal primo esercizio?","Quali condizioni devo verificare prima di prendere un impegno?"][$("barrier").selectedIndex];
   $("map").textContent=routes[i]+" · "+level;
   $("artifact").textContent=proof[i]+".";
   $("ask").textContent=doubt;
   $("recap").textContent=routes[i]+" · "+choice.dataset.fit+" Inizia da questa domanda: "+doubt;
   $("take").onclick=async()=>{const t=[$("map").textContent,scene,question,answer,plan,proof[i],doubt].join("\n");try{await navigator.clipboard.writeText(t);$("taken").textContent="Traccia copiata."}catch{$("taken").textContent=t}};
   $("amount").textContent=option.dataset.label;
-  const text=["Buongiorno Mirco,","mi interessa il Master HQSE FREEDOM 300.",choice.dataset.message,doubt,"Vorrei capire come funziona il piano con "+option.textContent.toLowerCase()+".","Puoi indicarmi i requisiti e il prossimo passo via email?","Grazie."].join("\n");
+  const text=["Buongiorno Mirco,","mi interessa il Master HQSE FREEDOM 300.",choice.dataset.message,doubt,"Puoi indicarmi i requisiti e il prossimo passo via email?","Grazie."].join("\n");
+  if(!$("offerta").hidden){
+   const follow=["Buongiorno Mirco,",choice.dataset.message,"Riferimento "+$("receipt").textContent+".","Vorrei capire come funziona il piano con "+option.textContent.toLowerCase()+".","Possiamo confrontarci prima di decidere?"].join("\n");
+   $("followDraft").textContent=follow;
+   $("followLink").href=$("send").getAttribute("href").split("&body=")[0]+"&body="+encodeURIComponent(follow);
+  }
   $("draft").textContent=text;
   const href=$("send").getAttribute("href").split("&body=")[0];
   $("send").setAttribute("href",href+"&body="+encodeURIComponent(text));
@@ -2090,7 +2122,7 @@ ${INTAKE_STYLE}${SPECTRUM}</style></head><body><main>
 <div><p class="tag">MASTER HQSE · ELITE 30</p><h1>Quale incarico vorresti saper affrontare?</h1><p>Un sopralluogo in cantiere. La prima lezione davanti a una squadra. Una decisione da spiegare a un cliente. Scegli la tua situazione e mettiti alla prova.</p><p class="facts">300 ore nominali · 7 percorsi · massimo 30 partecipanti</p><a class="btn" href="#contatto">Prova un caso pratico →</a><small>Inizia senza lasciare i tuoi dati.</small></div></section>
 <div class="grid"><section class="box" id="contatto"><p class="step">01 / La tua direzione</p><h2>Parti dal tuo obiettivo</h2><label for="goal">Cosa vuoi fare?</label><select id="goal">${QUICK_GOALS.map(([goal,message,fit])=>'<option data-message="'+escP2(message)+'" data-fit="'+escP2(fit)+'">'+escP2(goal)+'</option>').join("")}</select><p id="fit">${QUICK_GOALS[0][2]}</p>
 <label for="experience">Da dove parti?</label><select id="experience"><option>Sto esplorando il settore</option><option>Ho già fatto formazione</option><option>Lavoro già sul campo</option></select>
-<label for="barrier">Che cosa vuoi chiarire prima di scegliere?</label><select id="barrier"><option>Requisiti di accesso</option><option>Compatibilità con il lavoro</option><option>Utilità pratica</option><option>Sostenibilità della spesa</option></select>
+<label for="barrier">Che cosa vuoi chiarire prima di scegliere?</label><select id="barrier"><option>Requisiti di accesso</option><option>Compatibilità con il lavoro</option><option>Utilità pratica</option><option>Condizioni di partecipazione</option></select>
 <p class="fine">Queste due risposte servono solo a personalizzare la pagina. Puoi cambiarle quando vuoi.</p>
 <div class="challenge"><h3 id="scene">Hai due corsi davanti. Come scegli?</h3><p id="question">Quale incarico vorresti affrontare e quale requisito devi ancora verificare?</p><label for="decision">Tu come procederesti?</label><select id="decision"><option>Scegli una risposta…</option></select><p id="response" role="status"></p><details id="reveal"><summary>Confronta la tua risposta</summary><p id="answer">Parti dal ruolo e risali ai requisiti.</p></details></div>
 <p class="step">02 / Il tuo prossimo passo</p><h3 id="move">Prepara il confronto</h3><p id="map"></p><p id="plan"></p><b>La tua prima prova di competenza</b><p id="artifact"></p><b>Da chiedere a Mirco</b><p id="ask"></p><button id="take" type="button" hidden>Copia la mia traccia</button><p id="taken" role="status"></p><a href="#programma">Esplora il programma ↓</a></section>
@@ -2112,7 +2144,7 @@ ${INTAKE_STYLE}${SPECTRUM}</style></head><body><main>
 <details><summary>Posso parlare con Mirco prima di decidere?</summary><p>Sì. Indica il tuo obiettivo nella richiesta e chiedi un confronto sui requisiti e sugli orari.</p></details>
 <details><summary>Come posso provare prima di scegliere?</summary><p>Segui la <a href="/masterclass">masterclass gratuita di 60 minuti</a>. Porta poi al confronto con Mirco una domanda nata durante la prova.</p></details>
 <a href="#dubbi">Chiarisci gli ultimi dubbi ↓</a></section></div>
-<section class="box" id="dubbi"><h2>Prima di decidere</h2><p>Scegli la domanda che ti sta frenando.</p>
+<section class="box" id="dubbi"><h2>Prima di decidere</h2><p>Scegli la domanda che ti sta frenando.</p><a href="#candidatura">Ho le informazioni che mi servono. Vai alla candidatura ↓</a>
 <details><summary>Perché dovrei scegliere Mirco?</summary><p>Valuta come ragiona su un problema che conosci. Prova il caso qui sopra, poi chiedigli come cambierebbe la risposta nella tua situazione. Se cerchi un confronto su casi pratici, le 12 ore di mentoring sono la parte da valutare con più attenzione.</p></details>
 <details><summary>Quando conviene il Master invece di un corso singolo?</summary><p>Se ti manca un solo aggiornamento specifico, confronta prima un corso mirato. Il percorso integrato ha senso se vuoi collegare più ambiti, come prevenzione, coordinamento e capacità di formare una squadra.</p></details>
 <details><summary>Che cosa saprò fare concretamente?</summary><p>Un obiettivo pratico è passare da un problema a un elaborato che puoi spiegare. Per esempio, confrontare gli orari di due squadre e segnalare dove verificare una sovrapposizione. Prova a descrivere il tuo elaborato senza guardare la soluzione.</p></details>
@@ -2120,16 +2152,17 @@ ${INTAKE_STYLE}${SPECTRUM}</style></head><body><main>
 <details><summary>Come valorizzo le competenze che possiedo già?</summary><p>Per ciascuna attività scrivi che cosa hai fatto, con quale autonomia e come puoi dimostrarlo. Porta attestati e date al confronto. Eventuali crediti o esoneri richiedono verifica individuale.</p></details>
 <details><summary>Come scopro quali requisiti mi mancano?</summary><p>Apri “Programma e requisiti” e scegli il modulo. Chiedi una verifica di titolo, esperienza e formazione precedente prima di impegnarti. Le 300 ore nominali non equivalgono a sette abilitazioni automatiche.</p></details>
 <details><summary>Come concilio il percorso con il lavoro?</summary><p>Se dovessi svolgere tutte le 300 ore, a 10 ore settimanali sarebbero 30 settimane di impegno equivalente. È un esempio di carico. Chiedi calendario, modalità e presenze obbligatorie prima di decidere.</p></details>
-<details><summary>Che cosa succede se devo interrompere?</summary><p>La candidatura non comporta pagamenti. Prima di firmare, chiedi per iscritto come vengono gestite assenze, recuperi, interruzione, rate residue e rimborsi. Non dare per scontati recuperi gratuiti o sospensioni.</p></details>
+<details><summary>Che cosa succede se devo interrompere?</summary><p>La candidatura non comporta pagamenti. Prima di firmare, chiedi per iscritto come vengono gestite assenze, recuperi, interruzione, obblighi residui e rimborsi. Non dare per scontati recuperi gratuiti o sospensioni.</p></details>
 <details><summary>Chi mi aiuta quando mi blocco?</summary><p>Per orientarti puoi indicare come preferisci essere ricontattato. Il percorso comprende 12 ore di mentoring in tre mesi. Il piano di 36 mesi è una guida per lo sviluppo professionale, senza assistenza continuativa inclusa per tre anni.</p></details>
 <details><summary>Perché candidarmi oggi?</summary><p>Per chiarire subito se il percorso è compatibile con il tuo profilo. Ricevi un riferimento e una scheda da salvare con le domande per il confronto. Non blocchi un posto e puoi decidere in seguito.</p></details></section>
-<section class="box" id="offerta"><p class="step">04 / La proposta per te</p><h2>HQSE Freedom 300 · Elite 30</h2><p id="recap"></p><p>Sette percorsi, 300 ore nominali con prerequisiti, sette bonus e 12 ore di mentoring in tre mesi. Il gruppo è limitato a 30 partecipanti. Verifica con Mirco quali moduli puoi frequentare prima di decidere.</p><p class="row"><strong class="price">4.997 €</strong><span>Importo complessivo</span></p><p>Anticipo di 497 € e saldo di 4.500 € in 1–24 rate. Nessun pagamento su questa pagina.</p>
-<label for="terms">Come divideresti il saldo di 4.500 €?</label><select id="terms">${choices}</select><p id="amount" aria-live="polite">24 rate da 187,50 €</p>
-<h2 id="finalTitle">Parla con Mirco</h2>${intakeForm()}<a id="send" href="mailto:${address}?subject=${encodeURIComponent(QUICK_SUBJECT)}&amp;body=Buongiorno%20Mirco%2C%20vorrei%20informazioni%20sul%20Master%20HQSE." class="btn">Apri l’email per Mirco →</a>
+<section class="box" id="candidatura"><p class="step">04 / La candidatura</p><p>Invia la richiesta per ricevere la scheda personalizzata e vedere la proposta completa. Puoi anche chiedere informazioni direttamente via email.</p><h2 id="finalTitle">Parla con Mirco</h2>${intakeForm()}<a id="send" href="mailto:${address}?subject=${encodeURIComponent(QUICK_SUBJECT)}&amp;body=Buongiorno%20Mirco%2C%20vorrei%20informazioni%20sul%20Master%20HQSE." class="btn">Apri l’email per Mirco →</a>
 <p class="fine">Controlla il messaggio e premi Invia nella tua app di posta. Puoi chiedere informazioni senza impegno. La candidatura non equivale a un’iscrizione.</p>
 <details><summary>Leggi e copia il messaggio</summary><p id="draft">Buongiorno Mirco, vorrei informazioni sul Master HQSE.</p><button id="copy" type="button" hidden>Copia il testo</button><p id="feedback" role="status"></p><p>Invialo a <b>${address}</b></p></details>
 ${intakeNotice(address)}
-<a href="#contatto">Cambia obiettivo ↑</a></section></main>
+</section><section class="box" id="offerta" hidden><p class="step">05 / La tua offerta</p><h2>HQSE Freedom 300 · Elite 30</h2><p id="recap"></p><p>Sette percorsi, 300 ore nominali con prerequisiti, sette bonus e 12 ore di mentoring in tre mesi. Il gruppo è limitato a 30 partecipanti. Verifica con Mirco quali moduli puoi frequentare prima di decidere.</p><p class="row"><strong class="price">4.997 €</strong><span>Importo complessivo</span></p><p>Anticipo di 497 € e saldo di 4.500 € in 1–24 rate. Nessun pagamento su questa pagina.</p>
+<label for="terms">Come divideresti il saldo di 4.500 €?</label><select id="terms">${choices}</select><p id="amount" aria-live="polite">24 rate da 187,50 €</p>
+<p class="fine">Simulazione privata. Cambiare il piano non modifica la candidatura e non comporta alcun addebito.</p>
+<a class="btn" id="followLink" href="mailto:${address}">Chiedi a Mirco di questo piano →</a><details><summary>Leggi il messaggio prima di inviarlo</summary><p id="followDraft"></p></details><p>Riferimento <b id="receipt"></b></p></section></main>
 <footer>LABO TECNIC STUDIO — RO/03 · P. IVA 01504180298<p>La pagina conta in forma aggregata le aperture, le consultazioni del caso e del prezzo e gli inizi di compilazione, senza identificativi nei contatori. </p></footer><script src="/master.js" defer></script><script src="/interesse.js" defer></script></body></html>`);
 }
 

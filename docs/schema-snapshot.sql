@@ -253,3 +253,4 @@ CREATE TABLE IF NOT EXISTS hqse_intake (
 );
 CREATE INDEX IF NOT EXISTS hqse_intake_expiry ON hqse_intake(created);
 CREATE TABLE IF NOT EXISTS hqse_intake_counts(day TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('view','case','offer','start')),n INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(day,kind));
+ALTER TABLE hqse_intake ADD COLUMN plan_supplied INTEGER NOT NULL DEFAULT 1 CHECK(plan_supplied IN (0,1));

@@ -50,14 +50,14 @@ try{
   const executablePath=process.env.HQSE_CHROMIUM_PATH||process.env.HQSE_BROWSER_EXECUTABLE||(existsSync('/tmp/chromium')?'/tmp/chromium':undefined);
   browser=await playwright.chromium.launch({headless:true,...executablePath?{executablePath}:{},args:['--no-sandbox','--disable-dev-shm-usage']});
   const {context,page}=await newContext();let receiptBytes;
-  await check('mobile master: objective, 24 exact plans and draft without sending',async()=>{
+  await check('mobile master: objective and no premature offer before submission',async()=>{
     await page.goto(server.origin+'/master?utm_source=linkedin');
     await page.locator('#goal').selectOption({index:2});
     assert.match(await page.locator('#fit').innerText(),/120 ore/);
     assert.match(await page.locator('#scene').innerText(),/squadre/);
     await page.locator('#reveal summary').click();
     assert.match(await page.locator('#answer').innerText(),/orari/);
-    assert.ok(await page.locator('#offerta').evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+    assert.equal(await page.locator('#offerta').isVisible(),false);
     assert.equal(await page.locator('#dubbi details').count(),10);
     await page.locator('#experience').selectOption({index:2});
     await page.locator('#barrier').selectOption({index:1});
@@ -65,15 +65,9 @@ try{
     assert.match(await page.locator('#response').innerText(),/Buona scelta/);
     assert.match(await page.locator('#ask').innerText(),/orari/);
     assert.match(await page.locator('#map').innerText(),/incarico/);
-    for(let n=1;n<=24;n++){
-      await page.locator('#terms').selectOption(String(n));
-      const link=new URL(await page.locator('#send').getAttribute('href'));
-      assert.equal(link.protocol,'mailto:');assert.ok(link.searchParams.get('body').includes('CSP e CSE'));
-      assert.ok(link.searchParams.get('body').includes('con '+n+' rat'));
-      assert.equal(link.searchParams.get('body'),await page.locator('#draft').textContent());
-      const base=Math.floor(450000/n),last=450000-base*(n-1);
-      assert.ok((await page.locator('#amount').innerText()).includes((last/100).toFixed(2).replace('.',',')));
-    }
+    assert.equal(await page.locator('#terms').isVisible(),false);
+    assert.doesNotMatch(await page.locator('body').innerText(),/€|4[.]997/);
+    assert.doesNotMatch(await page.locator('#draft').textContent(),/rat[ae]|€/);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   });
   await check('private mobile intake: owner grants, submission, review, contact and removal in isolated SQLite',async()=>{
@@ -87,7 +81,11 @@ try{
     await desk.locator('#board').waitFor({state:'visible'});
     await desk.locator('#board summary').first().click();await desk.locator('#approve').check();
     const enabled=await clickApi(desk,'#toggle','/api/interesse/switch');assert.equal(enabled.enabled,true);
-    await page.goto(server.origin+'/master');await page.locator('#fullname').fill('Profilo Sintetico');
+    await page.goto(server.origin+'/master#offerta');await page.locator('#goal').selectOption({index:2});
+    assert.equal(await page.locator('#offerta').isVisible(),false);
+    await page.locator('#submitRequest').click();
+    assert.equal(await page.locator('#terms').isVisible(),false);
+    await page.locator('#fullname').fill('Profilo Sintetico');
     await page.locator('#mail').fill('synthetic@example.invalid');await page.locator('#readNotice').check();
     const sent=await clickApi(page,'#submitRequest','/api/interesse/send',201);
     assert.equal(sent.enrolled,false);
@@ -95,10 +93,22 @@ try{
     await desk.locator('#reload').click();await desk.locator('#cards article').waitFor({state:'visible'});
     assert.match(await desk.locator('#cards').textContent(),/Profilo Sintetico/);
     assert.equal(await page.locator('#send').isVisible(),false);
+    assert.equal(await page.locator('#offerta').isVisible(),true);
+    assert.match(await desk.locator('#cards').innerText(),/Nessun piano scelto/);
+    for(let n=1;n<=24;n++){
+      await page.locator('#terms').selectOption(String(n));
+      const link=new URL(await page.locator('#followLink').getAttribute('href'));
+      assert.equal(link.protocol,'mailto:');assert.ok(link.searchParams.get('body').includes('CSP e CSE'));
+      assert.ok(link.searchParams.get('body').includes('con '+n+' rat'));
+      assert.equal(link.searchParams.get('body'),await page.locator('#followDraft').textContent());
+      const base=Math.floor(450000/n),last=450000-base*(n-1);
+      assert.ok((await page.locator('#amount').innerText()).includes((last/100).toFixed(2).replace('.',',')));
+    }
+
     assert.ok((await page.locator('#brief').innerText()).includes(sent.reference));
     assert.match(await page.locator('#download').getAttribute('href'),/^blob:/);
     assert.equal(await desk.locator('#expiry').isVisible(),true);
-    await desk.locator('#cards select').selectOption('2');
+    await desk.locator('#cards select').first().selectOption('2');
     const due=await desk.evaluate(()=>{const d=new Date(Date.now()+3600000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)});
     await desk.locator('#cards input[type=datetime-local]').fill(due);
     await clickApi(desk,'#cards article > button','/api/interesse/stage');
