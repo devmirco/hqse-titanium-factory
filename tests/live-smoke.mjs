@@ -219,3 +219,9 @@ assert.ok(/href="mailto:[^"]+\?subject=HQSE%20300/.test(quick)&&!quick.includes(
 assert.equal((quick.match(/data-label=/g)||[]).length,24);
 new Script(await(await get('/master.js')).text());
 console.log('Live Master contact path and 24 plans verified, no delivery');
+const intakeStatus=await(await get('/api/interesse/status')).json();
+assert.equal(typeof intakeStatus.enabled,'boolean');assert.equal(intakeStatus.notice,'HQSE-INFO-20261217-1');
+assert.equal((await fetch(origin+'/api/interesse/list',{cache:'no-store'})).status,401);
+assert.match(await(await get('/gestione')).text(),/Associa questo dispositivo/);
+for(const p of ['/gestione.js','/interesse.js'])new Script(await(await get(p)).text());
+console.log('Live intake availability and unauthorized access denial verified without sending or collecting data');

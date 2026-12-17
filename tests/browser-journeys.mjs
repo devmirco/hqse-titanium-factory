@@ -65,6 +65,31 @@ try{
     }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   });
+  await check('private mobile intake: owner grants, submission, review, contact and removal in isolated SQLite',async()=>{
+    const bureau=await newContext(),desk=bureau.page;
+    await desk.goto(server.origin+'/gestione');
+    await desk.locator('#fingerprint').waitFor({state:'visible'});
+    const fp=await desk.locator('#fingerprint').textContent();
+    assert.match(fp,/^[a-f0-9]{64}$/);
+    db.sqlite.prepare('INSERT INTO hqse_intake_devices(fingerprint,expires) VALUES(?,unixepoch()+900)').run(fp);
+    await desk.locator('#retry').click();
+    await desk.locator('#board').waitFor({state:'visible'});
+    await desk.locator('#board summary').first().click();await desk.locator('#approve').check();
+    const enabled=await clickApi(desk,'#toggle','/api/interesse/switch');assert.equal(enabled.enabled,true);
+    await page.goto(server.origin+'/master');await page.locator('#fullname').fill('Profilo Sintetico');
+    await page.locator('#mail').fill('synthetic@example.invalid');await page.locator('#readNotice').check();
+    const sent=await clickApi(page,'#submitRequest','/api/interesse/send',201);
+    assert.equal(sent.enrolled,false);
+    await page.waitForFunction(ref=>document.querySelector('#outcome').textContent.includes(ref),sent.reference);
+    await desk.locator('#reload').click();await desk.locator('#cards article').waitFor({state:'visible'});
+    assert.match(await desk.locator('#cards').textContent(),/Profilo Sintetico/);
+    await desk.locator('#cards select').selectOption('2');
+    await clickApi(desk,'#cards article > button','/api/interesse/stage');
+    await desk.waitForFunction(()=>document.querySelector('#cards details p'));
+    await desk.locator('#cards summary').click();await clickApi(desk,'#cards button.danger','/api/interesse/delete');
+    await clickApi(desk,'#logout','/api/interesse/logout');await bureau.context.close();activePage=page;
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM hqse_intake').get().n,0);
+  });
   await check('mobile keyboard orientation: back navigation, interrupted resume, error retry and ten persisted answers',async()=>{
     await page.goto(server.origin+'/');await keyboardApi(page,'#start','/api/start');
     let reachable=false;for(let i=0;i<20;i++){await page.keyboard.press('Tab');if(await page.evaluate(()=>document.activeElement?.matches('#app button.option'))){reachable=true;break;}}

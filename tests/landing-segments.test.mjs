@@ -78,11 +78,11 @@ test('audience query guards preserve harmless campaign tags and never reflect su
  const long=await get(base+'?utm_content='+'x'.repeat(2100));assert.equal(long.status,414);
  const unicode=await get(base+'?utm_term=orientamento%20e%20attivit%C3%A0');assert.equal(unicode.status,200);assert.equal(await unicode.text(),await(await get(base)).text());
 });
-test('quick page is read only, uses the institutional email and ignores campaign input',async()=>{
+test('quick page opens without writing or showing unapproved intake, uses the institutional email and ignores campaign input',async()=>{
  const home=await(await get('/')).text();assert.ok(home.includes('href="/master"'));
  const page=await get('/master?utm_content=never-reflect-this');const s=await page.text();
  assert.equal(page.status,200);assert.equal(page.headers.get('set-cookie'),null);
- assert.doesNotMatch(s,/never-reflect-this|<form|<input/);assert.match(s,/mailto:provider@example.invalid/);
+ assert.doesNotMatch(s,/never-reflect-this/);assert.match(s,/<div id="intake" class="intake" hidden>/);assert.doesNotMatch(s.replace(/<div id="intake"[\s\S]*?<\/form>/,''),/<form|<input/);assert.match(s,/mailto:provider@example.invalid/);
  assert.equal((s.match(/data-label=/g)||[]).length,24);assert.equal((s.match(/data-message=/g)||[]).length,5);
  assert.equal((await worker.fetch(new Request('https://example.invalid/master',{method:'POST'}),{})).status,405);
  const js=await(await get('/master.js')).text();assert.doesNotMatch(js,/fetch\(|localStorage|sendBeacon/);
