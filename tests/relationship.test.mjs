@@ -6,7 +6,7 @@ const origin='https://hqse.example.invalid',sid='11111111-1111-4111-8111-1111111
 test('relationship accepts only explicit synthetic choices, never real identifying fields',()=>{
  assert.equal(relationBody('request',{channel:'written',noticeVersion:'DEMO-1',ack:true}),true);
  for(const b of [{channel:'written',noticeVersion:'DEMO-1',ack:false},{channel:'written',noticeVersion:'DEMO-1',ack:true,email:'fixture@example.invalid'},{channel:'written',noticeVersion:'other',ack:true}])assert.equal(relationBody('request',b),false);
- assert.equal(relationBody('verify',{revision:1,code:'HQSE-DEMO'}),true);assert.equal(relationBody('verify',{revision:1,code:'123456'}),false);
+ assert.equal(relationBody('verify',{revision:1,code:'HQSE-DEMO'}),false);assert.equal(relationBody('verify',{revision:1,code:'01234567',expiresAt:123456}),true);assert.equal(relationBody('verify',{revision:1,code:'123456'}),false);
  assert.equal(relationBody('consent',{revision:2,optIn:false}),true);assert.equal(relationBody('consent',{revision:2,optIn:'true'}),false);
 });
 test('voluntary previews require current consent revision, due date and unsuppressed state',()=>{

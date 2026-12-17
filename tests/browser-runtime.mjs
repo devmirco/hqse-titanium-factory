@@ -189,21 +189,27 @@ async function observeNativePdf(page){
   return observed;
 }
 
-async function probePwaInstallation(){
+async function probePwaInstallation(page){
+  // Chrome exposes PWA commands on a page target in some builds. The fixture
+  // is a disposable local browser profile. Never use a user's installation.
+  const call=async(method,params)=>{
+    try{return await page.command(method,params)}
+    catch(e){if(e.code!==-32601)throw e;return connection.send(method,params)}
+  };
   const manifestId=server.origin+'/';let installed=false;
   try{
-    await connection.send('PWA.install',{manifestId,installUrlOrBundleUrl:manifestId});installed=true;
-    await connection.send('PWA.changeAppUserSettings',{manifestId,displayMode:'standalone'});
-    const {targetId}=await connection.send('PWA.launch',{manifestId});assert.ok(targetId);
+    await call('PWA.install',{manifestId,installUrlOrBundleUrl:manifestId});installed=true;
+    await call('PWA.changeAppUserSettings',{manifestId,displayMode:'standalone'});
+    const {targetId}=await call('PWA.launch',{manifestId});assert.ok(targetId);
     const {sessionId}=await connection.send('Target.attachToTarget',{targetId,flatten:true});
     await connection.send('Runtime.enable',{},sessionId);
     let launched=false;
     for(let i=0;i<30;i++){const response=await connection.send('Runtime.evaluate',{expression:'location.origin==='+JSON.stringify(server.origin)+' && !!document.querySelector("#start") && matchMedia("(display-mode: standalone)").matches',returnByValue:true},sessionId);if(response.result?.value){launched=true;break;}await delay(100);}
     if(!launched)return {status:'UNVERIFIED',installed:true,launched:false,reason:'Desktop PWA launch could not be observed as standalone'};
-    await connection.send('PWA.getOsAppState',{manifestId});
+    await call('PWA.getOsAppState',{manifestId});
     return {status:'PASS',installed:true,launched:true,platform:'temporary desktop Chromium profile',mobileDeviceVerified:false};
   }catch(error){return {status:error.code===-32601?'UNSUPPORTED':'UNVERIFIED',installed,launched:false,reason:'PWA installation or standalone launch unavailable in this browser runtime'};}
-  finally{if(installed)await connection.send('PWA.uninstall',{manifestId});}
+  finally{if(installed)await call('PWA.uninstall',{manifestId});}
 }
 
 try{
@@ -238,11 +244,19 @@ try{
   const pdf=await candidate.evaluate('(async()=>{const r=await fetch("/api/reader/demo.pdf");return {type:r.headers.get("Content-Type"),signature:(await r.text()).slice(0,8),embedded:document.querySelector("#pdf").src.startsWith("blob:")};})()');
   assert.equal(pdf.type,'application/pdf');assert.equal(pdf.signature,'%PDF-1.4');
   assert.equal(pdf.embedded,true);
+  await candidate.fill('#search','PAGINA   79 di 79');
+  assert.equal(await candidate.evaluate('document.querySelectorAll("#index button").length'),1);
+  await candidate.click('#index button');
+  await candidate.wait('document.querySelector("#text").textContent.includes("Pagina 79 di 79")','search end page');
+  await candidate.wait('!document.querySelector("#start").disabled','search committed');
+  const baseFont=await candidate.evaluate('parseFloat(getComputedStyle(document.querySelector("#text")).fontSize)');
   await candidate.fill('#search','Prerequisiti');assert.equal(await candidate.evaluate('document.querySelectorAll("#index button").length'),10);
   await candidate.click('#index button');await candidate.wait('document.querySelector("#page").value==="41"','reader index navigation');
   await candidate.fill('#zoom','150');await candidate.fill('#page','37');await candidate.click('#save');
   await candidate.wait('document.querySelector("#position").textContent.includes("Pagina 37 / 79 · zoom 150%")','saved reader position and zoom');
   assert.equal(await candidate.evaluate('document.querySelector("#pdf").src.endsWith("#page=37&zoom=150")'),true);
+  const scaledFont=await candidate.evaluate('parseFloat(getComputedStyle(document.querySelector("#text")).fontSize)');
+  assert.ok(Math.abs(scaledFont/baseFont-1.5)<.01);
   await candidate.checkLayout('Reader');await candidate.screenshot('reader-360');
   await candidate.evaluate('document.querySelector("#pdf").scrollIntoView()');await candidate.screenshot('reader-embedded-360');
   optionalCapabilities.nativePdf=await observeNativePdf(candidate);
@@ -310,7 +324,11 @@ try{
   await candidate.offline(false);
   await candidate.navigate('/');await candidate.wait('!!document.querySelector("#start")','online recovery');
   passed('PWA manifest/icons, real service worker offline fallback, no document cache and online recovery',{installation:'manifest and service worker verified; no claim of Android/iOS device installation'});
-  optionalCapabilities.pwaInstallation=await probePwaInstallation();
+  try{
+    const {installabilityErrors}=await candidate.command('Page.getInstallabilityErrors');
+    optionalCapabilities.installability={status:installabilityErrors.length?'UNVERIFIED':'PASS',errors:installabilityErrors.map(e=>e.errorId)};
+  }catch{optionalCapabilities.installability={status:'UNSUPPORTED'}}
+  optionalCapabilities.pwaInstallation=await probePwaInstallation(candidate);
 
   for(const table of ['enrollments','payment_requests','candidate_contacts','email_outbox'])assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM '+table).get().n,0,table+' must remain empty');
   assert.equal(db.sqlite.prepare('SELECT active FROM cohorts WHERE id=1').get().active,0);

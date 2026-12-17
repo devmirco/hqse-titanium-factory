@@ -110,7 +110,7 @@ test('real Worker and canonical SQLite: voluntary consent, deduplication, schedu
   let state=await checked(c,endpoint+'request',{channel:'written',noticeVersion:'DEMO-1',ack:true});
   assert.equal(state.contact.marketingOptIn,false);assert.equal(state.contact.emailVerified,false);
   await checked(c,endpoint+'consent',{revision:1,optIn:true},409);
-  state=await checked(c,endpoint+'verify',{revision:1,code:'HQSE-DEMO'});assert.equal(state.identityVerified,false);assert.equal(state.contact.emailVerified,false);
+  state=await checked(c,endpoint+'verify',{revision:1,code:state.demoInbox.code,expiresAt:state.demoInbox.expiresAt});assert.equal(state.identityVerified,false);assert.equal(state.contact.emailVerified,false);
   state=await checked(c,endpoint+'consent',{revision:2,optIn:true});
   assert.equal(state.previews.filter(row=>row.purpose==='voluntary').length,6);
   assert.equal(state.previews.filter(row=>row.status==='scheduled').length,5);
@@ -213,4 +213,47 @@ test('real HTTP public CTA destinations, FAQ anchors, static assets and no comme
   const manifest=await(await fetch(server.origin+'/manifest.json')).json();assert.equal(manifest.display,'standalone');
   for(const icon of manifest.icons){const r=await fetch(server.origin+icon.src);assert.equal(r.status,200);assert.equal(r.headers.get('Content-Type'),'image/png');}
   assert.deepEqual(server.errors,[]);
+});
+
+test('simulated inbox binds codes to session, revision and expiry with no delivery or identity upgrade',async t=>{
+ const db=createTestDatabase();t.after(()=>db.close());
+ const path='/api/lab/relationship/',a=createClient(db.env),b=createClient(db.env);
+ for(const c of [a,b]){
+  await checked(c,'/api/start',{});
+  await checked(c,path+'request',{channel:'call',noticeVersion:'DEMO-1',ack:true});
+ }
+ const {code,expiresAt,send}=(await checked(a,path+'status')).demoInbox;
+ assert.match(code,/^\d{8}$/);assert.equal(send,false);
+ const answer={revision:1,code,expiresAt};
+ await checked(a,path+'verify',{revision:1,code:'HQSE-DEMO'},400);
+ await checked(b,path+'verify',answer,409);
+ await checked(a,path+'verify',{...answer,revision:2},409);
+ await checked(a,path+'verify',{...answer,expiresAt:expiresAt-601},409);
+ await checked(a,path+'verify',{...answer,code:(code[0]==='0'?'1':'0')+code.slice(1)},409);
+ const done=await checked(a,path+'verify',answer);
+ assert.equal(done.demoInbox,null);assert.equal(done.contact.demoVerified,true);
+ assert.equal(done.contact.marketingOptIn,false);assert.equal(done.emailVerified,false);assert.equal(done.identityVerified,false);
+ await checked(a,path+'verify',answer,409);
+ await checked(b,path+'cancel',{revision:1,ack:true});
+ assert.equal((await checked(b,path+'status')).demoInbox,null);
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM email_outbox').get().n,0);
+ await checked(a,'/api/delete',{});
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM hqse_lab_relationship WHERE verified_demo_at IS NOT NULL').get().n,0);
+});
+
+test('same candidate and reviewer next action, withdrawal suppresses channel and assignments',async t=>{
+ const db=createTestDatabase();const c=createClient(db.env);
+ await completeOrientation(c);const app='/api/lab/application/',review='/api/admin/review/';
+ const {application}=await checked(c,app+'submit',candidateInput);
+ assert.equal(application.guidance.owner,'Orientamento');
+ const reviewer=issueGrant(db.sqlite,'reviewer');t.after(()=>{reviewer.revoke();db.close()});
+ const auth={token:reviewer.token};
+ await checked(c,review+'transition',{reference:application.reference,revision:0,state:'needs_information'},200,auth);
+ const {guidance}=(await checked(c,app+'status')).application;
+ assert.equal(guidance.owner,'Candidato');assert.equal(guidance.channel,'risposta scritta');
+ assert.equal(guidance.admitted,false);assert.equal(guidance.booked,false);
+ assert.deepEqual((await checked(c,review+'queue',undefined,200,auth)).rows[0].guidance,guidance);
+ const closed=(await checked(c,app+'withdraw',{ack:true})).application.guidance;
+ assert.equal(closed.state,'withdrawn');assert.equal(closed.owner,'Nessuno');assert.equal(closed.channel,null);
+ assert.deepEqual((await checked(c,review+'queue',undefined,200,auth)).rows[0].guidance,closed);
 });

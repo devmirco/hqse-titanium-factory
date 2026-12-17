@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {createHash,createCipheriv,randomBytes} from 'node:crypto';
+import {readerDemoIndex,readerDemoPdf} from '../src/worker.mjs';
 import {join} from 'node:path';
 import {createTestDatabase,createClient,completeOrientation,candidateInput,issueGrant,serveWorker} from './helpers/sqlite-d1.mjs';
 
@@ -82,6 +83,42 @@ try {
   await page.locator('#original').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('non autorizzato'));
   assert.equal(await page.locator('#reader').isVisible(),false);
   record('reader UI: 79-page index, title search, page selection, zoom request, persisted bookmark, original denial',{nativePdfSearchAndZoom:'not certified: operating-system PDF viewer remains platform-dependent'});
+  // These client-only routes model an encrypted, authorized fixture after the real
+  // denial assertion above. They never touch an original or a production service.
+  const bytes=readerDemoPdf(),documentSha=createHash('sha256').update(bytes).digest('hex');
+  const raw=createHash('sha256').update('HQSE-INDEX-1:').update(bytes).digest(),iv=randomBytes(12);
+  const cipher=createCipheriv('aes-256-gcm',raw,iv);cipher.setAAD(Buffer.from(documentSha));
+  const clear=JSON.stringify(readerDemoIndex().map(row=>row.text));
+  const sealedIndex=Buffer.concat([iv,cipher.update(clear),cipher.final(),cipher.getAuthTag()]).toString('base64');
+  const fixture={kind:'original',documentSha,pages:79,page:1,zoom:100,source:'/api/reader/demo.pdf',index:Array.from({length:79},(_,i)=>({page:i+1,title:'Pagina '+(i+1)}))};
+  await page.route(url=>url.origin===server.origin&&url.pathname==='/api/reader/state'&&url.searchParams.get('kind')==='original',route=>route.fulfill({json:{...fixture,sealedIndex}}));
+  await page.route(server.origin+'/api/reader/bookmark',route=>{
+    const params=route.request().postDataJSON();
+    if(params.kind!=='original')return route.continue();
+    fixture.page=params.page;fixture.zoom=params.zoom;
+    return route.fulfill({json:{...fixture,updatedAt:123}});
+  });
+  const openFixture=async()=>{
+    await page.locator('#original').click();await visible(page,'#reader');
+    await page.waitForFunction(()=>document.querySelector('#text').textContent.includes('DOCUMENTO SINTETICO'));
+  };
+  await openFixture();
+  for(const [term,n] of [['inesistente',0],['organizzazione',10],['pagina  79 di 79',1]]){
+    await page.locator('#search').fill(term);assert.equal(await page.locator('#index button').count(),n);
+  }
+  await page.locator('#index button').first().click();
+  await page.waitForFunction(()=>document.querySelector('#text').textContent.includes('Pagina 79 di 79'));
+  for(const zoom of [75,100,125,150,200]){
+    await page.locator('#zoom').selectOption(String(zoom));await page.locator('#save').click();
+    await page.waitForFunction(z=>document.querySelector('#position').textContent.includes('zoom '+z+'%'),zoom);
+    assert.ok(Math.abs((await fontSize())/size-zoom/100)<0.01);
+    assert.ok((await page.locator('#pdf').getAttribute('src')).endsWith('#page=79&zoom='+zoom));
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+  }
+  await page.locator('#hide').click();assert.equal(await page.locator('#text').textContent(),'');
+  await openFixture();assert.match(await page.locator('#text').textContent(),/Pagina 79 di 79/);
+  assert.ok(Math.abs((await fontSize())/size-2)<0.01);
+  record('Encrypted synthetic index in Chromium: decrypt, search, five text scales, PDF targets and resume',{fixtureOnly:true});
   await context.close();
 
   const candidate=createClient(db.env);await completeOrientation(candidate);const application=(await candidate.json('/api/lab/application/submit',{body:candidateInput})).value.application;

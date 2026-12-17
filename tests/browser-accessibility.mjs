@@ -11,7 +11,7 @@ const browser=await chromium.launch({...(process.env.HQSE_CHROMIUM_PATH?{executa
 const findings=[];
 const axe=await readFile(process.env.HQSE_AXE_PATH||require.resolve('axe-core/axe.min.js'),'utf8');
 try{
-for(const width of [360,768,1440]){
+for(const width of [320,360,375,390,412,430,768,1024,1280,1440,1920]){
  const context=await browser.newContext({viewport:{width,height:900},locale:'it-IT',serviceWorkers:'block'}),page=await context.newPage();
  page.setDefaultTimeout(10000);page.setDefaultNavigationTimeout(10000);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -26,5 +26,5 @@ for(const width of [360,768,1440]){
 const issues=findings.filter(x=>x.status!==200||x.overflow||x.missingMain||x.h1!==1||x.unlabelled.length||x.errors.length||x.accessibility.length);
 assert.deepEqual(issues,[]);
 assert.equal(createHash('sha256').update(await readFile(new URL('../src/worker.mjs',import.meta.url))).digest('hex'),sourceSha,'Source changed during audit');
-console.log(JSON.stringify({browser:browser.version(),sourceSha,checks:findings.length,viewports:[360,768,1440],axeVersion:'4.10.3',automatedAccessibilityViolations:0,scope:'Automated WCAG2A/AA/2.1AA checks plus responsive structural checks; no full accessibility certification'}));
+console.log(JSON.stringify({browser:browser.version(),sourceSha,checks:findings.length,viewports:[320,360,375,390,412,430,768,1024,1280,1440,1920],axeVersion:'4.10.3',automatedAccessibilityViolations:0,scope:'Automated WCAG2A/AA/2.1AA checks plus responsive structural checks; no full accessibility certification'}));
 }finally{await browser.close();await server.close();db.close();}

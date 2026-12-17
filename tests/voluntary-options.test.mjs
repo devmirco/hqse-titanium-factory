@@ -11,8 +11,8 @@ test('Voluntary comparisons use current separate consent without changing a subs
   return r.value;
  }
  for(const user of [c,other])await user.json('/api/start',{body:{}});
- await post('request',{channel:'written',noticeVersion:'DEMO-1',ack:true});
- await post('verify',{revision:1,code:'HQSE-DEMO'});
+ const requested=await post('request',{channel:'written',noticeVersion:'DEMO-1',ack:true});
+ await post('verify',{revision:1,code:requested.demoInbox.code,expiresAt:requested.demoInbox.expiresAt});
  await post('compare',{revision:2,option:'support'},409);
  const {previews}=await post('consent',{revision:2,optIn:true});
  const options=previews.filter(p=>p.options.length);

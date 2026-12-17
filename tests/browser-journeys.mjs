@@ -90,12 +90,20 @@ try{
     const received=await clickApi(page,'#upload','/api/lab/payment/receipt');assert.equal(received.receiptSha,hash(receiptBytes));
     const confirmed=await clickApi(page,'#simulate','/api/lab/payment/simulate');assert.equal(confirmed.status,'simulated_confirmed');assert.equal(confirmed.realPayment,false);assert.equal(confirmed.realEnrollment,false);
     assert.equal(confirmed.schedule.length,24);assert.equal(confirmed.schedule.reduce((sum,row)=>sum+row.amountCents,0),450000);
+    await page.locator('#paid').fill('24');await page.locator('#refundLast').check();
+    const forecast=await clickApi(page,'#calculate','/api/lab/payment/preview');
+    assert.equal(forecast.remainingCents,18750);assert.equal(forecast.persisted,false);
+    await page.locator('#dues li').last().waitFor({state:'visible'});
+    assert.equal(await page.locator('#dues li').count(),24);
     await page.locator('#copyAck').check();await clickApi(page,'#copy','/api/lab/case/copy');await page.locator('#copyText').waitFor({state:'visible'});assert.match(await page.locator('#copyText').inputValue(),/497/);
   });
   await check('mobile relationship: voluntary preference, explicit consent, revocation and no email sending',async()=>{
     await page.goto(server.origin+'/relazione-test');await clickApi(page,'#start','/api/start');
     await page.locator('#requestForm').waitFor({state:'visible'});await page.locator('#notice').check();
-    await clickApi(page,'#request','/api/lab/relationship/request');await clickApi(page,'#verify','/api/lab/relationship/verify');
+    await clickApi(page,'#request','/api/lab/relationship/request');
+    await page.locator('#enteredCode').waitFor({state:'visible'});
+    await page.locator('#enteredCode').fill(await page.locator('#inboxCode').innerText());
+    await clickApi(page,'#verify','/api/lab/relationship/verify');
     await page.locator('#opt').check();const accepted=await clickApi(page,'#saveConsent','/api/lab/relationship/consent');
     assert.equal(accepted.contact.marketingOptIn,true);assert.equal(accepted.contact.emailVerified,false);
     const revoked=await clickApi(page,'#revoke','/api/lab/relationship/consent');assert.equal(revoked.contact.marketingOptIn,false);

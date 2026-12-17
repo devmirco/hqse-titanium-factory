@@ -38,3 +38,24 @@ test('reader client with Worker and SQLite checks document bytes, searches, resc
  assert.equal(get('text').style.fontSize,'200%');assert.match(get('pdf').src,/#page=79&zoom=200$/);
  corrupt=true;await click(get('demo'));assert.equal(get('reader').hidden,true);assert.equal(get('open').href,undefined);assert.match(get('status').textContent,/Integrità/);
 });
+
+test('private index authenticates PDF bytes, digest, text and exact page count',async()=>{
+ const {createHash,createCipheriv,randomBytes}=await import('node:crypto');
+ const {openReaderIndex}=await import('../src/worker.mjs');
+ const bytes=readerDemoPdf(),pdf=new Blob([bytes]),sha=createHash('sha256').update(bytes).digest('hex');
+ const key=createHash('sha256').update('HQSE-INDEX-1:').update(bytes).digest();
+ function seal(pages){
+  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
+  cipher.setAAD(Buffer.from(sha));
+  return Buffer.concat([iv,cipher.update(JSON.stringify(pages)),cipher.final(),cipher.getAuthTag()]).toString('base64');
+ }
+ const expected=readerDemoIndex().map(row=>row.text);
+ const sidecar=seal(expected),decoded=await openReaderIndex(sidecar,pdf,sha);
+ assert.deepEqual(decoded.map(p=>p.text),expected);
+ assert.equal(decoded.find(p=>p.text.includes('Pagina 37 di 79')).page,37);
+ const corrupt=Buffer.from(sidecar,'base64');corrupt[25]^=1;
+ await assert.rejects(openReaderIndex(corrupt.toString('base64'),pdf,sha));
+ await assert.rejects(openReaderIndex(sidecar,new Blob([bytes,'!']),sha));
+ await assert.rejects(openReaderIndex(sidecar,pdf,'0'.repeat(64)));
+ await assert.rejects(openReaderIndex(seal(expected.slice(1)),pdf,sha));
+});
