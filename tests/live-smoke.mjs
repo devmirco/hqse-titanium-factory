@@ -214,3 +214,8 @@ const savedCookieHD=cookie;cookie='';try{
 
 }finally{if(cookie)await post('/api/delete',{});}
 console.log('Live staging smoke verified; commercial gate remains closed.');
+const quick=await(await get('/master')).text();
+assert.ok(/href="mailto:[^"]+\?subject=HQSE%20300/.test(quick)&&!quick.includes('example.invalid'),'Institutional mail link required');
+assert.equal((quick.match(/data-label=/g)||[]).length,24);
+new Script(await(await get('/master.js')).text());
+console.log('Live Master contact path and 24 plans verified, no delivery');

@@ -50,6 +50,21 @@ try{
   const executablePath=process.env.HQSE_CHROMIUM_PATH||process.env.HQSE_BROWSER_EXECUTABLE||(existsSync('/tmp/chromium')?'/tmp/chromium':undefined);
   browser=await playwright.chromium.launch({headless:true,...executablePath?{executablePath}:{},args:['--no-sandbox','--disable-dev-shm-usage']});
   const {context,page}=await newContext();let receiptBytes;
+  await check('mobile master: objective, 24 exact plans and draft without sending',async()=>{
+    await page.goto(server.origin+'/master?utm_source=linkedin');
+    await page.locator('#goal').selectOption({index:2});
+    assert.match(await page.locator('#fit').innerText(),/120 ore/);
+    for(let n=1;n<=24;n++){
+      await page.locator('#terms').selectOption(String(n));
+      const link=new URL(await page.locator('#send').getAttribute('href'));
+      assert.equal(link.protocol,'mailto:');assert.ok(link.searchParams.get('body').includes('CSP e CSE'));
+      assert.ok(link.searchParams.get('body').includes('con '+n+' rat'));
+      assert.equal(link.searchParams.get('body'),await page.locator('#draft').textContent());
+      const base=Math.floor(450000/n),last=450000-base*(n-1);
+      assert.ok((await page.locator('#amount').innerText()).includes((last/100).toFixed(2).replace('.',',')));
+    }
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+  });
   await check('mobile keyboard orientation: back navigation, interrupted resume, error retry and ten persisted answers',async()=>{
     await page.goto(server.origin+'/');await keyboardApi(page,'#start','/api/start');
     let reachable=false;for(let i=0;i<20;i++){await page.keyboard.press('Tab');if(await page.evaluate(()=>document.activeElement?.matches('#app button.option'))){reachable=true;break;}}

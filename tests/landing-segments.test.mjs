@@ -26,8 +26,8 @@ test('default landing preserves its previous content and adds one compact audien
  assert.match(body,selector);assert.doesNotMatch(body,/<details[^>]*id="punti-di-partenza"[^>]*\bopen\b/);
  const links=[...body.matchAll(/href="(\/per\/[^" ]+)"/g)].map(m=>m[1]);
  assert.deepEqual(links,audiences.map(a=>'/per/'+a[0]));
- // The default copy and existing CTA/client remain byte-identical after removing the selector.
- assert.equal(createHash('sha256').update(body.replace(selector,'')).digest('hex'),'8a8c5848c6752f6be9f3b6eb0227eaa25d6ce0851aa01ee4410bd1df7c86f3de');
+ // The default copy and existing CTA/client remain byte-identical after removing the selector and the new master link.
+ assert.equal(createHash('sha256').update(body.replace(selector,'').replace(/<p id="master-link"><a class="linkbutton" href="\/master">Master HQSE · Programma, rate e contatto diretto<\/a><\/p>/,'')).digest('hex'),'8a8c5848c6752f6be9f3b6eb0227eaa25d6ce0851aa01ee4410bd1df7c86f3de');
  assert.equal(await(await get('/?utm_source=linkedin&utm_campaign=freedom300')).text(),body);
 });
 
@@ -77,4 +77,14 @@ test('audience query guards preserve harmless campaign tags and never reflect su
  }
  const long=await get(base+'?utm_content='+'x'.repeat(2100));assert.equal(long.status,414);
  const unicode=await get(base+'?utm_term=orientamento%20e%20attivit%C3%A0');assert.equal(unicode.status,200);assert.equal(await unicode.text(),await(await get(base)).text());
+});
+test('quick page is read only, uses the institutional email and ignores campaign input',async()=>{
+ const home=await(await get('/')).text();assert.ok(home.includes('href="/master"'));
+ const page=await get('/master?utm_content=never-reflect-this');const s=await page.text();
+ assert.equal(page.status,200);assert.equal(page.headers.get('set-cookie'),null);
+ assert.doesNotMatch(s,/never-reflect-this|<form|<input/);assert.match(s,/mailto:provider@example.invalid/);
+ assert.equal((s.match(/data-label=/g)||[]).length,24);assert.equal((s.match(/data-message=/g)||[]).length,5);
+ assert.equal((await worker.fetch(new Request('https://example.invalid/master',{method:'POST'}),{})).status,405);
+ const js=await(await get('/master.js')).text();assert.doesNotMatch(js,/fetch\(|localStorage|sendBeacon/);
+ assert.match(await(await get('/admin')).text(),/Da ricontattare/);
 });
