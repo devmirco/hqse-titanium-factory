@@ -102,3 +102,24 @@ test('case before program, value before price, disclosure before contact',async 
  assert.doesNotMatch(html.slice(0,order[4]),/€|4\.997/);
  assert.match(html,/--rain:linear-gradient/);
 });
+test('daily aggregate counters: allowlist, no identity, no disabled count, private readback',async t=>{
+ const {owner,visitor,db,toggle}=await fixture(t);
+ const hit=kind=>request(visitor,'count',{kind});
+ await hit('view');assert.equal(db.sqlite.prepare("SELECT count(*) n FROM hqse_intake_counts").get().n,0);
+ await toggle(true);
+ assert.equal((await hit('contact')).status,400);
+ assert.equal((await request(visitor,'count',{kind:'view',email:'example@example.invalid'})).status,400);
+ for(const k of ['view','view','case','offer','start'])assert.equal((await hit(k)).status,200);
+ assert.equal((await request(visitor,'list')).status,401);
+ const counts=(await request(owner,'list')).value.counts;
+ assert.deepEqual(counts.today,{view:2,case:1,offer:1,start:1});
+ assert.deepEqual(Object.keys(db.sqlite.prepare('select * from hqse_intake_counts').get()),['day','kind','n']);
+});
+test('all ten objections precede pricing and all seven tools are presented',async t=>{
+ const {visitor}=await fixture(t);
+ const html=await(await visitor.request('/master')).text();
+ const faq=html.slice(html.indexOf('id="dubbi"'),html.indexOf('id="offerta"'));
+ assert.equal((faq.match(/<summary>/g)||[]).length,10);
+ assert.doesNotMatch(faq,/€|4\.997/);
+ for(const x of ['HQSE Toolbox','Radar Clienti','Ricavi Ricorrenti','La tua prima aula','Identità Professionale','Mappa delle Opportunità','Rotta 36'])assert.ok(html.includes(x));
+});

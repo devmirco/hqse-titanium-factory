@@ -58,6 +58,13 @@ try{
     await page.locator('#reveal summary').click();
     assert.match(await page.locator('#answer').innerText(),/orari/);
     assert.ok(await page.locator('#offerta').evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+    assert.equal(await page.locator('#dubbi details').count(),10);
+    await page.locator('#experience').selectOption({index:2});
+    await page.locator('#barrier').selectOption({index:1});
+    await page.locator('#decision').selectOption({index:2});
+    assert.match(await page.locator('#response').innerText(),/Buona scelta/);
+    assert.match(await page.locator('#ask').innerText(),/orari/);
+    assert.match(await page.locator('#map').innerText(),/incarico/);
     for(let n=1;n<=24;n++){
       await page.locator('#terms').selectOption(String(n));
       const link=new URL(await page.locator('#send').getAttribute('href'));
@@ -88,6 +95,8 @@ try{
     await desk.locator('#reload').click();await desk.locator('#cards article').waitFor({state:'visible'});
     assert.match(await desk.locator('#cards').textContent(),/Profilo Sintetico/);
     assert.equal(await page.locator('#send').isVisible(),false);
+    assert.ok((await page.locator('#brief').innerText()).includes(sent.reference));
+    assert.match(await page.locator('#download').getAttribute('href'),/^blob:/);
     assert.equal(await desk.locator('#expiry').isVisible(),true);
     await desk.locator('#cards select').selectOption('2');
     const due=await desk.evaluate(()=>{const d=new Date(Date.now()+3600000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)});

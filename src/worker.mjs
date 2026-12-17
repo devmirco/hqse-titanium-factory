@@ -1596,7 +1596,7 @@ async function hyperdriveFetch(r,e,ctx){
  if(r.method==="GET"&&p==="/masterclass-registration.js")return new Response("("+mcRegistrationClient.toString()+")();",{headers:{...H,"Content-Type":"application/javascript; charset=utf-8"}});
  const bounded=await boundedMutation(r,e);if(bounded.response)return bounded.response;
  const res=await readerReleaseFetch(bounded.request,e,ctx);if(!res.ok||r.method!=="GET")return res;
- if(p==="/health")return json({...await res.json(),version:"0.35.0-rainbow",releaseId:"hqse-035-rainbow-20261217-a",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
+ if(p==="/health")return json({...await res.json(),version:"0.36.0-proof",releaseId:"hqse-036-proof-20261217-a",sessionMutationBudgets:true,masterclassMaterials:true,masterclassRegistration:"synthetic_only"});
  if(p==="/masterclass")return html((await res.text()).replace("</main>",MC_REG_SECTION+'</main><script src="/masterclass-registration.js" defer></script>'));
  return res;
  }catch{return json({error:"Operazione temporaneamente non disponibile"},503)}
@@ -1687,7 +1687,7 @@ async function adminAuthApi(r,e){
  }catch{return json({error:"Accesso amministrativo temporaneamente non disponibile"},503)}
 }
 const CASCADE_API_METHODS=Object.freeze(Object.fromEntries([
- ["/api/interesse/status","GET"],["/api/interesse/list","GET"],...["pair","send","stage","delete","switch","logout"].map(x=>["/api/interesse/"+x,"POST"]),
+ ["/api/interesse/status","GET"],["/api/interesse/list","GET"],...["count","pair","send","stage","delete","switch","logout"].map(x=>["/api/interesse/"+x,"POST"]),
  ...["/api/availability","/api/document-status","/api/profile","/api/turbo/catalog","/api/turbo/faq","/api/turbo/pricing","/api/turbo/schedule","/api/turbo/offer-preview","/api/lab/onboarding","/api/lab/progress","/api/admin/summary","/api/admin/auth/status","/api/admin/review/queue","/api/document/dossier","/api/reader/state","/api/reader/demo.pdf"].map(p=>[p,"GET"]),
  ...["/api/start","/api/answer","/api/delete","/api/review","/api/complete","/api/contract-preview","/api/lab/draft","/api/lab/accept","/api/admin/auth/login","/api/admin/auth/logout","/api/admin/review/transition","/api/reader/bookmark","/api/document-upload/dossier"].map(p=>[p,"POST"]),
  ...["status","fixture"].map(p=>["/api/lab/payment/"+p,"GET"]),...["create","receipt","simulate","preview"].map(p=>["/api/lab/payment/"+p,"POST"]),
@@ -1780,6 +1780,12 @@ async function intakeAPI(r,db){
  const pause=()=>json({error:"Modulo non attivo. Scrivi direttamente a Mirco."},409);
  const digest=s=>hashHex(new TextEncoder().encode(s));
  if(op==="status")return json({enabled:!!(await db.prepare("SELECT "+INTAKE_OPEN+" AS active").bind(INTAKE_NOTICE).first()).active,notice:INTAKE_NOTICE});
+ if(op==="count"){
+  if(!exact("kind")||!["view","case","offer","start"].includes(b.kind))return bad();
+  if(!await requestBudget(db,"intake:aggregates",180))return busy();
+  await db.prepare("INSERT INTO hqse_intake_counts(day,kind) SELECT date('now'),? WHERE "+INTAKE_OPEN+" ON CONFLICT(day,kind) DO UPDATE SET n=n+1").bind(b.kind,INTAKE_NOTICE).run();
+  return json({ok:true});
+ }
  if(op==="send"){
   if(!exact("id","name","email","phone","goal","terms","channel","education","availability","notice","read")||b.notice!==INTAKE_NOTICE||b.read!==true||
    typeof b.id!=="string"||!/^([a-f0-9]{32})$/.test(b.id)||typeof b.name!=="string"||!/^([\p{L}\p{M} .’'-]{2,70})$/u.test(b.name.trim())||!/[\p{L}]/u.test(b.name)||
@@ -1805,7 +1811,13 @@ async function intakeAPI(r,db){
  if(!auth)return deny();
  if(op==="list"){
   const list=await db.prepare("SELECT reference,name,email,goal,terms,education,availability,channel,phone,created,stage,revision,history FROM hqse_intake WHERE created>unixepoch()-2592000 AND EXISTS(SELECT 1 FROM hqse_intake_devices WHERE "+OWNER_WHERE+") ORDER BY created DESC,reference").bind(id).all();
-  return json({enabled:auth.enabled===1&&auth.notice===INTAKE_NOTICE,expires:auth.expires,rows:list.results.map(x=>({...x,goal:QUICK_GOALS[x.goal][0]}))},200,auth.expires===0?{"Set-Cookie":ownerCookie(token,34560000)}:{});
+  let counts=null;
+  try{const sums=await db.prepare("SELECT kind,sum(n) n FROM hqse_intake_counts WHERE day>=date('now','-28 days') AND day<date('now') GROUP BY kind").all();
+   const period=await db.prepare("SELECT count(*) n FROM hqse_intake WHERE created>=unixepoch('now','start of day','-28 days') AND created<unixepoch('now','start of day')").first();
+   const today=await db.prepare("SELECT kind,n FROM hqse_intake_counts WHERE day=date('now')").all();
+   counts={period:Object.fromEntries(sums.results.map(x=>[x.kind,x.n])),today:Object.fromEntries(today.results.map(x=>[x.kind,x.n])),requests:period.n};
+  }catch{}
+  return json({counts,enabled:auth.enabled===1&&auth.notice===INTAKE_NOTICE,expires:auth.expires,rows:list.results.map(x=>({...x,goal:QUICK_GOALS[x.goal][0]}))},200,auth.expires===0?{"Set-Cookie":ownerCookie(token,34560000)}:{});
  }
  if(op==="logout"&&exact()){
   await db.prepare("UPDATE hqse_intake_devices SET revoked=unixepoch(),enabled=0 WHERE "+OWNER_WHERE).bind(id).run();
@@ -1846,6 +1858,9 @@ main .hero .tag,main .hero .facts{color:#fff3af}
 main .hero .facts{border-image:var(--rain) 1}
 main .hero svg{pointer-events:none}
 main .hero h1{line-height:1.09}
+main #dubbi{margin:18px auto;padding:clamp(18px,4vw,36px);background:#fff;border-radius:20px;border-top:5px solid #7346dd}
+#dubbi summary{color:#32196c;min-height:48px}#dubbi details[open]{background:#f4f2ff;padding:0 16px 8px;border-radius:12px}
+#gift,#artifact,#ask{white-space:pre-line;background:#e6fff6;padding:14px;border-radius:12px}
 main .step{color:#5b2294;font-size:13px;font-weight:850;letter-spacing:.08em;text-transform:uppercase}
 main .step:before,.intake h1:before{content:"";display:block;width:94px;height:6px;border-radius:6px;background:var(--rain);margin-bottom:14px}
 main .challenge,main .support,main #amount{padding:16px;border-radius:16px;margin:12px 0 24px;background:linear-gradient(120deg,#ffecf6,#f0ebff,#dcfaff)}
@@ -1863,7 +1878,7 @@ main #offerta :focus-visible,main.intake :focus-visible{outline:3px solid #6d23b
 const INTAKE_STYLE=`[hidden]{display:none!important}.intake input:not([type=checkbox]),.intake select{box-sizing:border-box;font:inherit;width:100%;padding:12px;border:1px solid #597675;border-radius:10px;background:white;color:#112e38;margin:5px 0 14px}.intake input[type=checkbox]{width:21px;height:21px;vertical-align:middle}.intake label{display:block;margin:8px 0}.intake button{min-height:48px;display:block;width:100%;background:#09534c;color:white;border:0;border-radius:12px;margin:12px 0;padding:13px;font:inherit;font-weight:bold}.intake button:disabled{opacity:.6}.intake details{font-size:15px}.intake summary{cursor:pointer;padding:12px 0;font-weight:bold}.intake :focus-visible{outline:3px solid #b75100;outline-offset:3px}#outcome{font-weight:bold;overflow-wrap:anywhere}`;
 function intakeForm(){
  return `<div id="intake" class="intake" hidden><form id="apply" method="post" action="/api/interesse/send">
- <h3>Candidatura senza impegno</h3><p class="fine">Mirco valuterà con te i requisiti. Non prenoti un posto e non paghi nulla.</p>
+ <p class="fine">Mirco valuterà con te i requisiti. Non prenoti un posto e non paghi nulla.</p>
  <label>Nome e cognome<input id="fullname" autocomplete="name" minlength="2" maxlength="70" required></label>
  <label>Email<input id="mail" type="email" autocomplete="email" maxlength="180" required></label>
  <label>Come preferisci essere ricontattato?<select id="channel"><option value="email">Email</option><option>telefono</option><option>WhatsApp</option></select></label>
@@ -1872,7 +1887,7 @@ function intakeForm(){
  <label>Titolo di studio<select id="education">${SCHOOL.map(v=>"<option>"+v+"</option>").join("")}</select></label>
  <label>Disponibilità settimanale<select id="availability">${STUDY.map(v=>"<option>"+v+"</option>").join("")}</select></label></details>
  <label><input id="readNotice" type="checkbox" required> Ho letto l’<a href="#privacy" id="readLink">informativa sulla richiesta</a>.</label>
- <button id="submitRequest">Invia la candidatura</button></form><p id="outcome" role="status" tabindex="-1"></p><p id="alternative">Oppure scrivi direttamente</p></div>`;
+ <button id="submitRequest">Invia la candidatura</button></form><p id="outcome" role="status" tabindex="-1"></p><div id="gift" hidden><h3>La tua scheda per il colloquio</h3><p id="brief"></p><a id="download" download="HQSE-orientamento.txt">Salva la scheda sul dispositivo</a></div><p id="alternative">Oppure scrivi direttamente</p></div>`;
 }
 async function intakeRequest(op,body){
  const res=await fetch("/api/interesse/"+op,{cache:"no-store",credentials:"same-origin",redirect:"error",...(body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
@@ -1884,6 +1899,16 @@ async function intakeClient(){
  if(!state.enabled||state.notice!==INTAKE_NOTICE)return;
  const id=crypto.randomUUID().replaceAll("-","");
  $("intake").hidden=false;
+ if(navigator.doNotTrack!=="1"&&!navigator.globalPrivacyControl){
+  const seen=new Set(),hit=kind=>{if(seen.has(kind))return;seen.add(kind);intakeRequest("count",{kind}).catch(()=>{})};
+  hit("view");
+  $("reveal").addEventListener("toggle",()=>{if($("reveal").open)hit("case")});
+  $("apply").addEventListener("input",()=>hit("start"),{once:true});
+  if("IntersectionObserver" in window){
+   const watch=new IntersectionObserver(entries=>{if(entries.some(x=>x.isIntersecting)){hit("offer");watch.disconnect()}});
+   watch.observe(document.querySelector("#offerta .price"));
+  }
+ }
  $("finalTitle").textContent="Candidati senza impegno";
  $("send").classList.remove("btn");
  $("readLink").onclick=()=>{$("privacy").open=true};
@@ -1898,6 +1923,8 @@ async function intakeClient(){
   try{
    const data=await intakeRequest("send",{id,name:$("fullname").value,email:$("mail").value.trim(),goal:$("goal").selectedIndex,terms:Number($("terms").value),education:$("education").value,availability:$("availability").value,channel:$("channel").value,phone:$("number").value.replace(/[ ()-]/g,"").replace(/^00/,"+"),notice:INTAKE_NOTICE,read:$("readNotice").checked});
    if(!data.reference)throw Error("Invio non confermato.");
+   try{const brief=[data.reference,$("map").textContent,$("plan").textContent,$("artifact").textContent,$("ask").textContent,"Prepara titolo, eventuali attestati e due fasce orarie per il confronto. Non inviare dati sensibili."].join("\n");
+   $("brief").textContent=brief;$("download").href=URL.createObjectURL(new Blob([brief],{type:"text/plain;charset=utf-8"}));$("gift").hidden=false}catch{}
    $("send").hidden=true;$("send").nextElementSibling.hidden=true;$("send").nextElementSibling.nextElementSibling.hidden=true;
    $("apply").reset();$("apply").hidden=true;$("alternative").hidden=true;
    $("outcome").textContent="Candidatura ricevuta · "+data.reference+". Conserva il riferimento. Mirco esaminerà la richiesta e ti ricontatterà tramite il canale scelto. Nessuna iscrizione o prenotazione effettuata.";
@@ -1911,6 +1938,7 @@ function intakeDesk(){
  <main class="intake"><nav><a href="/master">Master</a><a href="/admin">Business Center</a></nav><h1>Candidature HQSE</h1><p id="msg" role="status"></p>
  <section id="pairing" hidden><h2>Associa questo dispositivo</h2><p>Invia al responsabile della configurazione solo l’identificativo qui sotto. Non è una password. Dopo l’associazione torna in questo stesso browser.</p><code id="fingerprint"></code><button id="copyId" class="secondary">Copia identificativo</button><p id="copyStatus" role="status"></p><button id="retry">Verifica accesso</button></section>
  <div id="board" hidden><section><p id="mode"></p><p id="expiry" role="status"></p><details><summary>Gestisci apertura e informativa</summary>${intakeNotice(address)}<label><input id="approve" type="checkbox"> Ho verificato informativa, conservazione, fornitori e recapito per i diritti. Autorizzo la raccolta delle candidature non vincolanti.</label><button id="toggle"></button></details>
+ <details><summary>Dal primo accesso alla candidatura</summary><div id="metrics"></div><small>Conteggi aggregati per pagina caricata, non persone uniche. Ricaricamenti, test e blocchi di rete possono alterare i dati. Giorni UTC. Le candidature eliminate non sono conteggiate. Le vendite non sono misurate.</small></details>
  <button id="reload" class="secondary">Aggiorna elenco</button><label>Cerca per nome, email o riferimento<input type="search" id="search"></label><label>Stato<select id="filter"><option value="">Tutti</option>${INTAKE_STAGES.map((v,i)=>'<option value="'+i+'">'+v+'</option>').join("")}</select></label><label>Richiami<select id="agenda"><option value="">Tutte le schede</option><option value="today">Oggi e in ritardo</option><option value="late">Solo in ritardo</option><option value="next">Tutti i richiami programmati</option></select></label><p id="count" role="status"></p></section><div id="cards"></div>
  <button id="logout" class="danger">Revoca dispositivo e chiudi accesso</button></div></main><script src="/gestione.js" defer></script></html>`);
 }
@@ -1961,6 +1989,14 @@ function deskClient(){
    const v=await intakeRequest("list");if(turn!==epoch)return;
    state=v;$("pairing").hidden=true;$("board").hidden=false;$("msg").textContent="";
    clearTimeout(timer);
+   const box=$("metrics");box.replaceChildren();
+   if(v.counts){
+    const show=(label,d)=>box.append(el("h3",label),el("p","Aperture "+(d.view||0)+" · Casi esplorati "+(d.case||0)+" · Prezzo visto "+(d.offer||0)+" · Moduli iniziati "+(d.start||0)));
+    show("Oggi",v.counts.today);
+    box.append(el("p","Candidature di oggi "+v.rows.filter(x=>new Date(x.created*1000).toISOString().slice(0,10)===new Date().toISOString().slice(0,10)).length));
+    show("Ultimi 28 giorni conclusi",v.counts.period);
+    box.append(el("p","Candidature "+v.counts.requests+" · Rapporto candidature / aperture "+(v.counts.period.view?(100*v.counts.requests/v.counts.period.view).toFixed(1)+"%":"non calcolabile")));
+   }else box.append(el("p","Statistiche temporaneamente non disponibili."));
    const expiresIn=v.expires?v.expires*1000-Date.now():Infinity;
    $("expiry").textContent=expiresIn<86400000?"Accesso in scadenza. Senza altri dispositivi attivi la raccolta si sospenderà. Resterà disponibile il contatto via email.":"";
    if(v.expires)timer=setTimeout(()=>{clear();load()},Math.min(2147483647,Math.max(1000,expiresIn+1000)));
@@ -2002,15 +2038,32 @@ function quickClient(){
   if($("scene").textContent!==scene){$("reveal").open=false;$("taken").textContent=""}
   Object.entries({scene,question,answer,move,plan,recap:choice.textContent+" · "+choice.dataset.fit}).forEach(([k,v])=>$(k).textContent=v);
   $("take").hidden=false;
-  $("take").onclick=async()=>{const t=[scene,question,answer,move,plan].join("\n");try{await navigator.clipboard.writeText(t);$("taken").textContent="Traccia copiata. Salvala nelle note del telefono."}catch{$("taken").textContent=t}};
+  const i=$("goal").selectedIndex;
+  const routes=["Confronta due ruoli","Prevenzione in azienda","Coordinamento in cantiere","Formazione SSL o HACCP","Consulenza e HSE Management"];
+  const proof=["Una tabella con ruolo, attività e requisiti","Uno schema dei punti di interferenza","Una matrice con squadre, tempi e aree","Una lezione breve con prova di comprensione","Un piano con priorità, responsabili e scadenze"];
+  const options=[["Scelgo il corso più breve","Confronto i requisiti del ruolo"],["Traccio i percorsi di persone e mezzi","Scelgo subito un cartello"],["Leggo i due piani separatamente","Confronto gli orari e gli spazi"],["Chiedo una dimostrazione","Chiedo se è tutto chiaro"],["Propongo tutti i servizi","Ordino le azioni in base alle evidenze"]];
+  if($("decision").dataset.goal!==String(i)){
+   $("decision").dataset.goal=String(i);$("decision").replaceChildren(new Option("Scegli una risposta…",""),...options[i].map((t,j)=>new Option(t,String(j))));
+   $("reveal").open=false;
+  }
+  const picked=$("decision").value;
+  $("response").textContent=!picked?"":Number(picked)===[1,0,1,0,1][i]?"Buona scelta. Hai individuato un elemento verificabile.":"Prova a cambiare prospettiva. Quale informazione ti manca per decidere?";
+  const level=["Annota cosa vuoi imparare e porta il tuo titolo di studio.","Porta un esercizio già svolto e individua un passaggio da migliorare.","Scegli un incarico già affrontato e un punto su cui chiedere un secondo parere."][$("experience").selectedIndex];
+  const doubt=["Quali documenti dimostrano i miei requisiti?","Quali attività richiedono presenza e quali orari sono previsti?","Che cosa posso riutilizzare nel mio lavoro già dal primo esercizio?","Posso ricevere il piano completo con importi e scadenze prima di decidere?"][$("barrier").selectedIndex];
+  $("map").textContent=routes[i]+" · "+level;
+  $("artifact").textContent=proof[i]+".";
+  $("ask").textContent=doubt;
+  $("recap").textContent=routes[i]+" · "+choice.dataset.fit+" Inizia da questa domanda: "+doubt;
+  $("take").onclick=async()=>{const t=[$("map").textContent,scene,question,answer,plan,proof[i],doubt].join("\n");try{await navigator.clipboard.writeText(t);$("taken").textContent="Traccia copiata."}catch{$("taken").textContent=t}};
   $("amount").textContent=option.dataset.label;
-  const text=["Buongiorno Mirco,","mi interessa il Master HQSE FREEDOM 300.",choice.dataset.message,"Vorrei capire come funziona il piano con "+option.textContent.toLowerCase()+".","Puoi indicarmi i requisiti e il prossimo passo via email?","Grazie."].join("\n");
+  const text=["Buongiorno Mirco,","mi interessa il Master HQSE FREEDOM 300.",choice.dataset.message,doubt,"Vorrei capire come funziona il piano con "+option.textContent.toLowerCase()+".","Puoi indicarmi i requisiti e il prossimo passo via email?","Grazie."].join("\n");
   $("draft").textContent=text;
   const href=$("send").getAttribute("href").split("&body=")[0];
   $("send").setAttribute("href",href+"&body="+encodeURIComponent(text));
   $("feedback").textContent="";
  }
- $("goal").onchange=$("terms").onchange=update;
+ $("goal").onchange=$("terms").onchange=$("experience").onchange=$("barrier").onchange=update;
+ $("decision").onchange=()=>{$("reveal").open=true;update()};
  $("copy").hidden=false;
  $("copy").onclick=async()=>{
   try{await navigator.clipboard.writeText($("draft").textContent);$("feedback").textContent="Testo copiato. Incollalo nella tua email."}
@@ -2036,8 +2089,11 @@ ${INTAKE_STYLE}${SPECTRUM}</style></head><body><main>
 <section class="hero"><svg aria-hidden="true" viewBox="0 0 400 400" fill="none">${Array.from({length:17},(_,i)=>'<path d="M 0 '+(335-i*6)+' L 118 '+(218-i*8)+' L 204 '+(285-i*7)+' L 400 '+(90-i*5)+'" stroke="'+(['#ff527f','#ff963c','#ffe353','#52ffaf','#49ddff','#9385ff','#ef73ff'][i%7])+'" stroke-width="'+(i%4?1:3)+'"/>').join("")}</svg>
 <div><p class="tag">MASTER HQSE · ELITE 30</p><h1>Quale incarico vorresti saper affrontare?</h1><p>Un sopralluogo in cantiere. La prima lezione davanti a una squadra. Una decisione da spiegare a un cliente. Scegli la tua situazione e mettiti alla prova.</p><p class="facts">300 ore nominali · 7 percorsi · massimo 30 partecipanti</p><a class="btn" href="#contatto">Prova un caso pratico →</a><small>Inizia senza lasciare i tuoi dati.</small></div></section>
 <div class="grid"><section class="box" id="contatto"><p class="step">01 / La tua direzione</p><h2>Parti dal tuo obiettivo</h2><label for="goal">Cosa vuoi fare?</label><select id="goal">${QUICK_GOALS.map(([goal,message,fit])=>'<option data-message="'+escP2(message)+'" data-fit="'+escP2(fit)+'">'+escP2(goal)+'</option>').join("")}</select><p id="fit">${QUICK_GOALS[0][2]}</p>
-<div class="challenge"><h3 id="scene">Hai due corsi davanti. Come scegli?</h3><p id="question">Quale incarico vorresti affrontare e quale requisito devi ancora verificare?</p><details id="reveal"><summary>Confronta la tua risposta</summary><p id="answer">Parti dal ruolo e risali ai requisiti.</p></details></div>
-<p class="step">02 / Il tuo prossimo passo</p><h3 id="move">Prepara il confronto</h3><p id="plan"></p><button id="take" type="button" hidden>Copia la mia traccia</button><p id="taken" role="status"></p><a href="#programma">Esplora il programma ↓</a></section>
+<label for="experience">Da dove parti?</label><select id="experience"><option>Sto esplorando il settore</option><option>Ho già fatto formazione</option><option>Lavoro già sul campo</option></select>
+<label for="barrier">Che cosa vuoi chiarire prima di scegliere?</label><select id="barrier"><option>Requisiti di accesso</option><option>Compatibilità con il lavoro</option><option>Utilità pratica</option><option>Sostenibilità della spesa</option></select>
+<p class="fine">Queste due risposte servono solo a personalizzare la pagina. Puoi cambiarle quando vuoi.</p>
+<div class="challenge"><h3 id="scene">Hai due corsi davanti. Come scegli?</h3><p id="question">Quale incarico vorresti affrontare e quale requisito devi ancora verificare?</p><label for="decision">Tu come procederesti?</label><select id="decision"><option>Scegli una risposta…</option></select><p id="response" role="status"></p><details id="reveal"><summary>Confronta la tua risposta</summary><p id="answer">Parti dal ruolo e risali ai requisiti.</p></details></div>
+<p class="step">02 / Il tuo prossimo passo</p><h3 id="move">Prepara il confronto</h3><p id="map"></p><p id="plan"></p><b>La tua prima prova di competenza</b><p id="artifact"></p><b>Da chiedere a Mirco</b><p id="ask"></p><button id="take" type="button" hidden>Copia la mia traccia</button><p id="taken" role="status"></p><a href="#programma">Esplora il programma ↓</a></section>
 <section class="box" id="programma"><p class="step">03 / Dal caso alla pratica</p><h2>Cosa comprende il Master</h2><p>Le 300 ore nominali sono distribuite tra sette percorsi. Per capire quali puoi frequentare, verifica i requisiti di ciascuno.</p>
 <details><summary>Programma e requisiti · 300 ore</summary><ul>${P2_DATA.catalog.map(c=>'<li><b>'+escP2(c.name)+' · '+c.hours+' ore</b><span>'+escP2(({
  "RSPP · Modulo A":"Orientarsi tra ruoli e responsabilità nella prevenzione aziendale.",
@@ -2049,18 +2105,32 @@ ${INTAKE_STYLE}${SPECTRUM}</style></head><body><main>
  "Formatori HACCP":"Spiegare le procedure di autocontrollo per la sicurezza alimentare."
 })[c.name]||"")+'</span><small>'+escP2(c.limit)+'</small></li>').join("")}</ul></details>
 <div class="support"><h3>Oltre le ore di formazione</h3><p><b>12 ore di mentoring in tre mesi</b> per confrontarti sui tuoi obiettivi professionali.</p><p>Il programma prevede sette bonus, tra cui modelli di lezione, checklist e un <b>piano di sviluppo professionale di 36 mesi</b>. Il piano serve a organizzare le prossime tappe e non prolunga il mentoring.</p></div>
+<details><summary>Sette bonus, sette esempi di utilizzo</summary><ul>
+<li><b>HQSE Toolbox</b> · Prepara una checklist per il sopralluogo.</li><li><b>Radar Clienti</b> · Individua i settori da esplorare nel tuo territorio.</li><li><b>Ricavi Ricorrenti</b> · Imposta un preventivo con attività periodiche e condizioni di rinnovo.</li><li><b>La tua prima aula</b> · Prepara una lezione con esercizio e quiz.</li><li><b>Identità Professionale</b> · Descrivi nel CV una competenza che puoi dimostrare.</li><li><b>Mappa delle Opportunità</b> · Collega un bisogno aziendale a un possibile servizio.</li><li><b>Rotta 36</b> · Organizza le tappe di sviluppo sui tre anni.</li></ul></details>
+<div class="support"><h3>Con chi ti confronterai</h3><p>Mirco Pregnolato · LABO TECNIC STUDIO — RO/03</p><p>Il mio lavoro comprende formazione sulla sicurezza, valutazione dei rischi e coordinamento tecnico in cantiere. Portami un caso senza nomi o dati riservati. Partiamo dalla decisione che ti ha messo in difficoltà e da quali prove ti servono per sostenerla.</p></div>
 <details><summary>Quali qualifiche posso ottenere?</summary><p>Il Master HQSE non è un master universitario. La partecipazione non garantisce un’abilitazione. Titolo di studio, esperienza, frequenza ed eventuali verifiche vanno valutati per ciascun ruolo.</p></details>
 <details><summary>Posso parlare con Mirco prima di decidere?</summary><p>Sì. Indica il tuo obiettivo nella richiesta e chiedi un confronto sui requisiti e sugli orari.</p></details>
 <details><summary>Come posso provare prima di scegliere?</summary><p>Segui la <a href="/masterclass">masterclass gratuita di 60 minuti</a>. Porta poi al confronto con Mirco una domanda nata durante la prova.</p></details>
-<a href="#offerta">Scopri l’offerta completa ↓</a></section></div>
+<a href="#dubbi">Chiarisci gli ultimi dubbi ↓</a></section></div>
+<section class="box" id="dubbi"><h2>Prima di decidere</h2><p>Scegli la domanda che ti sta frenando.</p>
+<details><summary>Perché dovrei scegliere Mirco?</summary><p>Valuta come ragiona su un problema che conosci. Prova il caso qui sopra, poi chiedigli come cambierebbe la risposta nella tua situazione. Se cerchi un confronto su casi pratici, le 12 ore di mentoring sono la parte da valutare con più attenzione.</p></details>
+<details><summary>Quando conviene il Master invece di un corso singolo?</summary><p>Se ti manca un solo aggiornamento specifico, confronta prima un corso mirato. Il percorso integrato ha senso se vuoi collegare più ambiti, come prevenzione, coordinamento e capacità di formare una squadra.</p></details>
+<details><summary>Che cosa saprò fare concretamente?</summary><p>Un obiettivo pratico è passare da un problema a un elaborato che puoi spiegare. Per esempio, confrontare gli orari di due squadre e segnalare dove verificare una sovrapposizione. Prova a descrivere il tuo elaborato senza guardare la soluzione.</p></details>
+<details><summary>Quali opportunità di lavoro potrò valutare?</summary><p>Puoi esplorare prevenzione aziendale, gestione HSE, coordinamento e docenza. Prendi un annuncio reale, evidenzia i requisiti obbligatori e confrontali con il programma. Nessuna assunzione, incarico o reddito è garantito.</p></details>
+<details><summary>Come valorizzo le competenze che possiedo già?</summary><p>Per ciascuna attività scrivi che cosa hai fatto, con quale autonomia e come puoi dimostrarlo. Porta attestati e date al confronto. Eventuali crediti o esoneri richiedono verifica individuale.</p></details>
+<details><summary>Come scopro quali requisiti mi mancano?</summary><p>Apri “Programma e requisiti” e scegli il modulo. Chiedi una verifica di titolo, esperienza e formazione precedente prima di impegnarti. Le 300 ore nominali non equivalgono a sette abilitazioni automatiche.</p></details>
+<details><summary>Come concilio il percorso con il lavoro?</summary><p>Se dovessi svolgere tutte le 300 ore, a 10 ore settimanali sarebbero 30 settimane di impegno equivalente. È un esempio di carico. Chiedi calendario, modalità e presenze obbligatorie prima di decidere.</p></details>
+<details><summary>Che cosa succede se devo interrompere?</summary><p>La candidatura non comporta pagamenti. Prima di firmare, chiedi per iscritto come vengono gestite assenze, recuperi, interruzione, rate residue e rimborsi. Non dare per scontati recuperi gratuiti o sospensioni.</p></details>
+<details><summary>Chi mi aiuta quando mi blocco?</summary><p>Per orientarti puoi indicare come preferisci essere ricontattato. Il percorso comprende 12 ore di mentoring in tre mesi. Il piano di 36 mesi è una guida per lo sviluppo professionale, senza assistenza continuativa inclusa per tre anni.</p></details>
+<details><summary>Perché candidarmi oggi?</summary><p>Per chiarire subito se il percorso è compatibile con il tuo profilo. Ricevi un riferimento e una scheda da salvare con le domande per il confronto. Non blocchi un posto e puoi decidere in seguito.</p></details></section>
 <section class="box" id="offerta"><p class="step">04 / La proposta per te</p><h2>HQSE Freedom 300 · Elite 30</h2><p id="recap"></p><p>Sette percorsi, 300 ore nominali con prerequisiti, sette bonus e 12 ore di mentoring in tre mesi. Il gruppo è limitato a 30 partecipanti. Verifica con Mirco quali moduli puoi frequentare prima di decidere.</p><p class="row"><strong class="price">4.997 €</strong><span>Importo complessivo</span></p><p>Anticipo di 497 € e saldo di 4.500 € in 1–24 rate. Nessun pagamento su questa pagina.</p>
 <label for="terms">Come divideresti il saldo di 4.500 €?</label><select id="terms">${choices}</select><p id="amount" aria-live="polite">24 rate da 187,50 €</p>
 <h2 id="finalTitle">Parla con Mirco</h2>${intakeForm()}<a id="send" href="mailto:${address}?subject=${encodeURIComponent(QUICK_SUBJECT)}&amp;body=Buongiorno%20Mirco%2C%20vorrei%20informazioni%20sul%20Master%20HQSE." class="btn">Apri l’email per Mirco →</a>
-<p class="fine">Controlla il messaggio e premi Invia nella tua app di posta. È una richiesta di informazioni, senza impegno. Le iscrizioni sono chiuse.</p>
+<p class="fine">Controlla il messaggio e premi Invia nella tua app di posta. Puoi chiedere informazioni senza impegno. La candidatura non equivale a un’iscrizione.</p>
 <details><summary>Leggi e copia il messaggio</summary><p id="draft">Buongiorno Mirco, vorrei informazioni sul Master HQSE.</p><button id="copy" type="button" hidden>Copia il testo</button><p id="feedback" role="status"></p><p>Invialo a <b>${address}</b></p></details>
 ${intakeNotice(address)}
 <a href="#contatto">Cambia obiettivo ↑</a></section></main>
-<footer>LABO TECNIC STUDIO — RO/03 · P. IVA 01504180298</footer><script src="/master.js" defer></script><script src="/interesse.js" defer></script></body></html>`);
+<footer>LABO TECNIC STUDIO — RO/03 · P. IVA 01504180298<p>La pagina conta in forma aggregata le aperture, le consultazioni del caso e del prezzo e gli inizi di compilazione, senza identificativi nei contatori. </p></footer><script src="/master.js" defer></script><script src="/interesse.js" defer></script></body></html>`);
 }
 
 async function audienceLandingFetch(r,e,ctx){
